@@ -38,6 +38,106 @@ def _resolver():
     return _submodule
 
 
+#: One literal word of a benign substitution body: no ``$``, backtick, backslash, quote,
+#: glob or ``%``, and no shell operator or redirection character.
+_BENIGN_WORD_RE = re.compile(r"[A-Za-z0-9_./:=@+,-]+")
+#: Verbs that can print or run arbitrary text, so a body naming one is never benign.
+_PRINTING_VERBS = frozenset({"printf", "echo", "print"})
+
+
+def _value_is_benign(value: str) -> bool:
+    """True only for a value that is exactly one ``$(...)`` or backtick substitution whose
+    body is one simple command of literal words, run by a verb that cannot print or run
+    the mint verb (not printf/echo/print, a nested shell, eval/source, env or Python).
+
+    Strict on purpose: anything else is UNKNOWN to the caller, which then keeps main's
+    whole-suffix read as a floor."""
+    if value.startswith("$(") and value.endswith(")"):
+        body = value[2:-1]
+    elif len(value) > 1 and value.startswith("`") and value.endswith("`"):
+        body = value[1:-1]
+    else:
+        return False
+    words = body.split()
+    if not words or not all(_BENIGN_WORD_RE.fullmatch(word) for word in words):
+        return False
+    from .shell_normalizer_programs import (  # local: keeps the module's import order
+        _ENV_SPLIT_PROGRAMS,
+        _NESTED_SHELL_PROGRAMS,
+        _NESTED_SHELL_VERBS,
+        _PYTHON_PROGRAM_RE,
+    )
+
+    verb = words[0].rsplit("/", 1)[-1].lower()
+    return not (
+        verb in _PRINTING_VERBS
+        or verb in _NESTED_SHELL_PROGRAMS
+        or verb in _NESTED_SHELL_VERBS
+        or verb in _ENV_SPLIT_PROGRAMS
+        or _PYTHON_PROGRAM_RE.match(verb)
+    )
+
+
+def _glued_value_is_benign(tokens: "list[str]", idx: int) -> bool:
+    """:func:`_value_is_benign` for the computed assignment at *idx*, its value rejoined
+    from the dequoted tokens and bounded by :func:`_dequoted_value_end`."""
+    match = _LOCAL_ASSIGN_RE.match(tokens[idx])
+    if match is None:
+        return False
+    value = match.group(2)
+    joined = " ".join([value, *tokens[idx + 1 : idx + 1 + 64]])
+    end = _dequoted_value_end(joined, len(value))
+    if end is None:
+        return False
+    bounded = joined[:end].rstrip(";&|")
+    return _value_is_benign(bounded)
+
+
+def _spaced(text: str) -> str:
+    """*text* with each ACTIVE ``;``, ``&`` or ``|`` followed by a space: the spaced twin
+    of a glued line (``a;T=x`` -> ``a; T=x``)."""
+    out: "list[str]" = []
+    for step in _iter_shell_chars(text):
+        out.append(step.text)
+        if step.active and step.char in ";&|":
+            out.append(" ")
+    return "".join(out).replace(";  ", "; ").replace("&  ", "& ").replace("|  ", "| ")
+
+
+#: Longest command whose naive spaced twin is read again by the whole gate (about 5 s at
+#: 4,600 characters on the comment-led chain); a longer unproven command is refused.
+_NAIVE_TWIN_MAX_CHARS = 4000
+
+
+def _quote_walk_closes(text: str) -> bool:
+    """True when the quote-aware walk over *text* ends outside every quote."""
+    state = 0
+    for step in _iter_shell_chars(text):
+        state = step.state
+    return state == 0
+
+
+def _naively_spaced(text: str) -> str:
+    """*text* with a space after every ``;``, ``&`` or ``|`` glued to the next character,
+    quoted or not: the spaced twin read when the quote walk cannot place the separators."""
+    return re.sub(r"([;&|])(?=[^\s;&|])", r"\1 ", text)
+
+
+def _every_computed_value_benign(text: str) -> bool:
+    """True when every computed assignment in *text* is BENIGN (and there is at least one)."""
+    from .shell_normalizer import normalize_shell_command
+
+    tokens = normalize_shell_command(text)
+    seen = False
+    for idx, token in enumerate(tokens):
+        match = _LOCAL_ASSIGN_RE.match(token)
+        if match and _is_computed_value(match.group(2)):
+            seen = True
+            if not _glued_value_is_benign(tokens, idx):
+                return False
+    return seen
+
+
 def _token_value_mints_verb(
     tokens: "list[str]", idx: int, raw_clear: "frozenset[str] | set[str]" = frozenset()
 ) -> bool:

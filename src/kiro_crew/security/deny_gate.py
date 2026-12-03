@@ -674,8 +674,7 @@ def _self_protection_floor_hit(
     return None
 
 
-@sharing_views
-def is_denied(
+def _is_denied_once(
     tool_name: str,
     extra_patterns: list[str] | None = None,
     *,
@@ -1555,3 +1554,74 @@ def audit_injection_dropped(
             surface,
             exc_info=True,
         )
+
+
+_NAIVE_TWIN_TOO_LONG = (
+    "Blocked by security policy: a command with a separator glued before an assignment, "
+    "whose quoting cannot be proven, is too long to read as its spaced spelling.\n"
+    "Put a space after each `;`, `&` or `|`, or split the command. "
+    "Refusal diagnostic: rule=credential-exfil-kirocrew-token component=glue-naive-twin-cap"
+)
+
+
+@sharing_views
+def is_denied(
+    tool_name: str,
+    extra_patterns: list[str] | None = None,
+    *,
+    denied_regexes: list[str] | None = None,
+    reason_notes: dict[str, str] | None = None,
+    waived: "frozenset[str]" = frozenset(),
+) -> str | None:
+    """:func:`_is_denied_once`, plus the spaced-twin read for a glued command: a command
+    whose separators are glued to the next word gets the verdict its spaced spelling
+    gets, unless every computed assignment on it is strictly BENIGN."""
+    verdict = _is_denied_once(
+        tool_name,
+        extra_patterns,
+        denied_regexes=denied_regexes,
+        reason_notes=reason_notes,
+        waived=waived,
+    )
+    if verdict is not None or not isinstance(tool_name, str):
+        return verdict
+    from . import argv_floor_self as _argv_self
+    from . import shell_normalizer_glue as glue
+
+    if not (glue._wants_glue_frame(tool_name) or glue._wants_glue_frame(tool_name.lower())):
+        return None
+    spaced = glue._spaced(tool_name)
+    twins = [spaced] if spaced != tool_name else []
+    if not glue._quote_walk_closes(tool_name):
+        # The walk ends inside a quote it cannot close (an apostrophe in a comment or a
+        # here-document, say), so its separators are unproven: also read the naive twin.
+        if len(tool_name) <= glue._NAIVE_TWIN_MAX_CHARS:
+            naive = glue._naively_spaced(tool_name)
+            if naive != tool_name and naive not in twins:
+                twins.append(naive)
+        else:
+            # The naive twin is read by the whole gate again; past this length that read
+            # costs seconds, so a command that could reach the product CLI is refused
+            # instead (fails closed). One the self floor proves cannot reach it keeps
+            # its as-written answer: spacing adds no name. A here-document body no
+            # program runs is data, read through the mint floor's own view and guard.
+            lowered = tool_name.lower()
+            guarded = "\r" in lowered or any(
+                "<<" in line and line.endswith("\\") for line in lowered.split("\n")
+            )
+            view = lowered if guarded else _argv_self._heredoc_data_view(tool_name).lower()
+            if _argv_self._self_floor_can_fire(view):
+                return _NAIVE_TWIN_TOO_LONG
+    for twin in twins:
+        if glue._every_computed_value_benign(twin):
+            continue
+        verdict = _is_denied_once(
+            twin,
+            extra_patterns,
+            denied_regexes=denied_regexes,
+            reason_notes=reason_notes,
+            waived=waived,
+        )
+        if verdict is not None:
+            return verdict
+    return None

@@ -68,19 +68,23 @@ class TestGluedAssignmentChainStaysLinear:
             assert w16 < 32 * w1, (build.__name__, w1, w4, w16)
             assert w4 < 10 * w1, (build.__name__, w1, w4, w16)
 
-    def test_the_whole_call_is_linear_in_chain_length(self):
-        is_denied(self._chain(150))  # first-call work spent here
-        sizes = (250, 500, 750)
+    @pytest.mark.parametrize("n", [80, 120])
+    def test_the_whole_call_costs_what_main_pays_for_its_spaced_twin(self, n, monkeypatch):
+        # Under parity a glued chain gets the verdict of its spaced twin, so it costs what
+        # main pays for the spaced chain, which a user can already write on main.
+        from kiro_crew.security import shell_normalizer_glue as glue
 
-        def work_of(n: int) -> int:
-            command = self._chain(n)
-            verdicts: "list[str | None]" = []
-            work = _interpreter_work(lambda: verdicts.append(is_denied(command)))
-            assert verdicts == [None], (n, verdicts)  # benign glued chain: ALLOW
-            return work
-
-        work = [work_of(n) for n in sizes]
-        assert _linear_work(work), f"{work} instructions at sizes {sizes}"
+        glued = self._chain(n)
+        spaced = glue._naively_spaced(glued)
+        is_denied(glued)  # first-call work spent here
+        verdicts: "list[str | None]" = []
+        g = _interpreter_work(lambda: verdicts.append(is_denied(glued)))
+        s = _interpreter_work(lambda: verdicts.append(is_denied(spaced)))
+        # With no padded frame and no spaced read the gate reads the line as main does.
+        monkeypatch.setattr(glue, "_wants_glue_frame", lambda _text: False)
+        a = _interpreter_work(lambda: verdicts.append(is_denied(glued)))
+        assert verdicts == [None, None, None], verdicts  # benign glued chain: ALLOW
+        assert g <= 1.2 * (a + s), (n, g, a, s)
 
     def test_a_mint_buried_in_a_long_glued_chain_is_still_denied(self):
         # The mint verb for a buried mint lives in that assignment's OWN substitution, so the
@@ -173,6 +177,105 @@ class TestApostropheCommentLeadKeepsMainsGrowth:
             assert verdicts == [None], (n, verdicts)  # benign: ALLOW
         ratios = [b / a for a, b in zip(work, work[1:])]
         assert all(r < 3.7 for r in ratios), f"{work} instructions at sizes {sizes}"
+
+
+class TestGluedChainCostsItsSpacedTwin:
+    """A glued chain is read as written and as its spaced twin, and nothing more: its work
+    stays within 1.2x the spaced twin's own work (the spaced read is main's reader, and the
+    as-written read of the glued chain is small beside it)."""
+
+    @pytest.mark.parametrize("n", [55, 110])
+    def test_a_glued_chain_costs_no_more_than_its_spaced_twin(self, n, monkeypatch):
+        from kiro_crew.security import shell_normalizer_glue as glue
+
+        glued = "true;" + ";".join(f'T{i}=$(echo "a b")' for i in range(n))
+        spaced = "true; " + "; ".join(f'T{i}=$(echo "a b")' for i in range(n))
+        is_denied(glued)  # first-call work spent here
+        verdicts: "list[str | None]" = []
+        g = _interpreter_work(lambda: verdicts.append(is_denied(glued)))
+        s = _interpreter_work(lambda: verdicts.append(is_denied(spaced)))
+        # With no padded frame and no spaced read the gate reads the line as main does.
+        monkeypatch.setattr(glue, "_wants_glue_frame", lambda _text: False)
+        a = _interpreter_work(lambda: verdicts.append(is_denied(glued)))
+        assert verdicts == [None, None, None], verdicts  # benign: ALLOW
+        assert g <= 1.2 * (a + s), (n, g, a, s)
+
+
+class TestNaiveTwinCap:
+    """A glued command whose quote walk cannot close is also read as its naively spaced
+    twin, by the whole gate again. Past ``_NAIVE_TWIN_MAX_CHARS`` that second read is not
+    made and the command is refused (fails closed), so its cost is the as-written read."""
+
+    @staticmethod
+    def _comment_chain(k: int) -> str:
+        body = "".join(f'T{i}=$(echo "a b");' for i in range(k))
+        return "# don't\n" + body + "\ncat <<EOF\nx\nEOF"
+
+    def _chain_of_length(self, chars: int) -> str:
+        k = 1
+        while len(self._comment_chain(k + 1)) <= chars:
+            k += 1
+        return self._comment_chain(k)
+
+    def test_just_over_the_cap_refuses_and_just_under_is_allowed(self):
+        from kiro_crew.security import shell_normalizer_glue as glue
+
+        cap = glue._NAIVE_TWIN_MAX_CHARS
+        under = self._chain_of_length(cap)
+        over = self._comment_chain(len(self._chain_of_length(cap).split(";")) + 1)
+        assert len(under) <= cap < len(over), (len(under), len(over))
+        assert is_denied(under) is None, len(under)
+        verdict = is_denied(over)
+        assert verdict is not None and "glue-naive-twin-cap" in verdict, len(over)
+
+    def test_the_capped_path_costs_only_the_as_written_read(self, monkeypatch):
+        from kiro_crew.security import shell_normalizer_glue as glue
+
+        def line(words: int) -> str:
+            return "# don't\ntrue;T=$(date); echo " + " ".join(["w"] * words)
+
+        over = line(glue._NAIVE_TWIN_MAX_CHARS // 2 + 200)
+        assert len(over) > glue._NAIVE_TWIN_MAX_CHARS
+        is_denied(over)  # first-call work spent here
+        capped = _interpreter_work(lambda: is_denied(over))
+        # The same line with the cap lifted pays the naive twin's second whole-gate read.
+        monkeypatch.setattr(glue, "_NAIVE_TWIN_MAX_CHARS", 10**9)
+        uncapped = _interpreter_work(lambda: is_denied(over))
+        assert capped < uncapped, (capped, uncapped)
+
+    def test_past_the_cap_a_command_that_cannot_reach_the_cli_keeps_its_answer(self):
+        # No name, glob or expansion outside a here-document body only ``cat`` reads, so
+        # the self floor proves no mint: the as-written answer stands.
+        body = "cat <<'EOF'\n" + "note line text " * 270 + "it's\nEOF\n"
+        command = body + "cd /w&&FOO=1 make"
+        assert len(command) > 4000
+        assert is_denied(command) is None
+
+    def test_past_the_cap_a_glued_mint_after_a_bash_heredoc_is_refused(self):
+        body = "bash <<'EOF'\n# it's a script\n" + "echo line text here\n" * 220
+        command = body + "EOF\ntrue;T=$(printf to%s ken); kirocrew $T"
+        assert len(command) > 4000
+        verdict = is_denied(command)
+        assert verdict is not None and "glue-naive-twin-cap" in verdict
+
+    def test_known_over_refusal_a_long_comment_then_a_glued_cli_call(self):
+        # Pinned over-refusal: a real glued assignment before a CLI call past the cap is
+        # refused without the naive read even when the assignment is harmless.
+        command = "# don't " + "x" * 3990 + '\ntrue;T=$(date); kirocrew chat -m "$T"'
+        assert len(command) > 4000
+        verdict = is_denied(command)
+        assert verdict is not None and "glue-naive-twin-cap" in verdict
+
+    def test_known_over_refusal_a_long_cat_heredoc_with_a_query_url(self):
+        # Pinned over-refusal: the ``?`` of each link is glob machinery to the self floor,
+        # and this ``cat > file`` body is not blanked by the data view, so the cap refuses.
+        # shortcut: a harmless note past the cap is refused; upgrade when the data view
+        # blanks a redirected ``cat`` body.
+        url = "".join("Its a doc line with a link https://x.example/?a=1&b=2\n" for _ in range(80))
+        command = "cat > notes.md <<'EOF'\n" + url + "Don't forget\nEOF\ngit add notes.md"
+        assert len(command) > 4000
+        verdict = is_denied(command)
+        assert verdict is not None and "glue-naive-twin-cap" in verdict
 
 
 class TestSubstitutionDepthsStaysLinear:

@@ -1093,21 +1093,27 @@ class TestGluedSeparatorBeforeAssignment:
         """``|`` is NOT a same-shell separator: the binding dies with the subshell.
 
         ``true|T=token; kirocrew $T`` runs ``T=token`` in the pipe's subshell, so the
-        later ``$T`` in the parent is empty and no mint forms. The pad leaves a glued
-        pipe untouched, exactly as on main.
+        later ``$T`` in the parent is empty and no mint forms. The glued spelling still takes
+        the verdict of its spaced spelling, which main refuses.
         """
-        assert security.is_denied(f"true|T={self.VERB}; {self.NAME} $T") is None
+        # Main refuses the spaced spelling (``true| T=...``), so the glued one is refused too.
+        assert security.is_denied(f"true|T={self.VERB}; {self.NAME} $T") is not None
+        assert security.is_denied(f"true|T=hello; {self.NAME} $T") is None
 
     def test_a_separator_inside_a_comment_or_heredoc_body_is_data(self) -> None:
         """A separator the shell never executes must not be padded into a mint.
 
         ``read_commands`` excludes a ``#`` comment tail and a here-document body, so a
-        benign command whose only glued separator lives inside the comment or the body
-        stays allowed, as on main. These are the false positives a raw rewrite introduced.
+        benign command whose only glued separator lives inside the comment or the body is not
+        padded. The glued spelling still takes its spaced spelling's verdict from main.
         """
         name, verb = self.NAME, self.VERB
-        assert security.is_denied(f"echo hi #;T={verb}; {name} $T") is None
-        assert security.is_denied(f"cat <<E\nx;T={verb}; {name} $T\nE") is None
+        # Main refuses the spaced spelling of these two (``#; T=...``, ``x; T=...`` in an
+        # unquoted body), so the glued spelling is refused too; harmless twins stay allowed.
+        assert security.is_denied(f"echo hi #;T={verb}; {name} $T") is not None
+        assert security.is_denied(f"echo hi #;T=hello; {name} $T") is None
+        assert security.is_denied(f"cat <<E\nx;T={verb}; {name} $T\nE") is not None
+        assert security.is_denied(f"cat <<E\nx;T=hello; {name} $T\nE") is None
         assert security.is_denied(f"cat <<'E'\nx;T={verb}; {name} $T\nE") is None
         assert security.is_denied(f"echo hi #;T={verb}") is None
 
@@ -1246,18 +1252,25 @@ class TestGluedSeparatorBeforeAssignment:
 
         A ``$( )`` or backtick command substitution, a ``<( )`` process substitution and a
         ``$(( ))`` arithmetic expansion run in a child whose binding the enclosing command
-        never reads, so a glued separator there is left alone (no false positive). A ``{ }``
+        never reads, so a glued separator there is not padded, and the glued spelling takes its
+        spaced spelling's verdict from main. A ``{ }``
         brace group and a plain ``( )`` subshell both make AND use the binding in their own
         body, so a glued mint inside either is refused, exactly as its spaced twin already is.
         """
         name, verb = self.NAME, self.VERB
-        # child scope: the binding never reaches where the verb reads it -> allowed
-        assert security.is_denied(f"unset T; echo $(true;T={verb}); {name} $T") is None
-        assert security.is_denied(f"echo $(true;T={verb}); {name} $T") is None
-        assert security.is_denied(f"( $(true;T={verb}) ); {name} $T") is None
+        # child scope: the binding never reaches where the verb reads it. Main refuses the
+        # spaced spelling of the ``$( )`` and ``<( )`` forms (``$(true; T=...)``), so the
+        # glued spelling is refused too; harmless twins stay allowed.
+        for child in (
+            "unset T; echo $(true;T={v}); {n} $T",
+            "echo $(true;T={v}); {n} $T",
+            "( $(true;T={v}) ); {n} $T",
+            "cat <(true;T={v}); {n} $T",
+        ):
+            assert security.is_denied(child.format(v=verb, n=name)) is not None, child
+            assert security.is_denied(child.format(v="hello", n=name)) is None, child
         assert security.is_denied(f"(T={verb}); {name} $T") is None
         assert security.is_denied(f"unset T; `true;T={verb}`; {name} $T") is None
-        assert security.is_denied(f"cat <(true;T={verb}); {name} $T") is None
         # binding scope: the body makes and uses the binding -> refused (spaced twin too)
         assert security.is_denied(f"unset T; {{ true;T={verb}; }}; {name} $T") is not None
         assert security.is_denied(f"(true;T={verb}; {name} $T)") is not None
@@ -1794,6 +1807,41 @@ def _bare_word_rows() -> "list[tuple[str, bool]]":
                             rows.append((_wrap_payload(context, benign), False))
                             rows.append((_wrap_payload(context, mint), True))
     return rows
+
+
+@pytest.mark.parametrize(
+    "command, is_mint",
+    [
+        (
+            'echo "don\'t";T0="$(date)";kirocrew "$T0";: $(echo token);'
+            'T1="$(printf to%s ken)";kirocrew "$T1";echo token',
+            True,
+        ),
+        (
+            'echo "don\'t";T0="$(date)";kirocrew "$T0";: $(echo done);'
+            'T1="$(printf hel%s lo)";kirocrew "$T1";echo done',
+            False,
+        ),
+        (
+            '# don\'t\nlocal "T0=$(: x;printf tok)en";kirocrew $T0;echo done;'
+            "T1=$(date);kirocrew ${T1%x};: $(echo token)",
+            True,
+        ),
+        (
+            '# don\'t\nlocal "T0=$(: x;printf hel)lo";kirocrew $T0;echo done;'
+            "T1=$(date);kirocrew ${T1%x};: $(echo done)",
+            False,
+        ),
+    ],
+)
+def test_a_quoted_lead_before_a_glued_assignment(command: str, is_mint: bool) -> None:
+    """An ``echo "don't"`` lead before a glued ``;T=`` assignment: a mint is refused like
+    its spaced twin, and a harmless value is allowed."""
+    verdict = security.is_denied(command)
+    if is_mint:
+        assert verdict is not None and "credential-exfil-kirocrew-token" in verdict, command
+    else:
+        assert verdict is None, command
 
 
 class TestGluedValueReadsOnlyItsOwnValue:
