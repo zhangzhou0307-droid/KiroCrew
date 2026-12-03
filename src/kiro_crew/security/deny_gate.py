@@ -61,6 +61,13 @@ def _audit_clip(text: str) -> str:
         return redact_and_truncate(text, 200)
 
 
+#: The audit writes of one :func:`is_denied` judgement, held while it runs so that only
+#: the final verdict's are written (the spaced-twin reads run the whole gate again).
+_AUDIT_HELD: "ContextVar[list[tuple[str, tuple[str, ...]]] | None]" = ContextVar(
+    "deny_gate_audit_held", default=None
+)
+
+
 def _schedule_push_allow_audit(command: str) -> None:
     """Fire-and-forget audit write offloaded to the maintenance executor.
 
@@ -69,6 +76,10 @@ def _schedule_push_allow_audit(command: str) -> None:
     no-blocking-call-on-event-loop guideline).  Falls back to an inline
     synchronous write when no event loop is running (sync/test contexts).
     """
+    held = _AUDIT_HELD.get()
+    if held is not None:
+        held.append(("push", (command,)))
+        return
     try:
         loop = asyncio.get_running_loop()
         loop.run_in_executor(maintenance_executor(), _emit_push_allow_event, command)
@@ -1426,6 +1437,10 @@ def _emit_deny_event(
     affect the deny decision (denials are inherently fail-closed; the
     block stands regardless of audit success).
     """
+    held = _AUDIT_HELD.get()
+    if held is not None:
+        held.append(("deny", (tool_name, deny_pattern, segment, raw_segment)))
+        return
     try:
         sel = SecurityEventLog()
         # ``redact_and_truncate``, never a bare slice: it redacts over the FULL text
@@ -1565,8 +1580,7 @@ _NAIVE_TWIN_TOO_LONG = (
 )
 
 
-@sharing_views
-def is_denied(
+def _judge_with_twins(
     tool_name: str,
     extra_patterns: list[str] | None = None,
     *,
@@ -1576,7 +1590,10 @@ def is_denied(
 ) -> str | None:
     """:func:`_is_denied_once`, plus the spaced-twin read for a glued command: a command
     whose separators are glued to the next word gets the verdict its spaced spelling
-    gets, unless every computed assignment on it is strictly BENIGN."""
+    gets, unless every computed assignment on it is strictly BENIGN. Each read after the
+    first starts with a ``mark`` in the held audit, so :func:`is_denied` can tell them
+    apart."""
+    held = _AUDIT_HELD.get()
     verdict = _is_denied_once(
         tool_name,
         extra_patterns,
@@ -1621,11 +1638,15 @@ def is_denied(
                         _rules.BUILTIN_DENIED_RULES, (), False, (), ()
                     )
                 if mint in denied_regexes:
+                    if held is not None:
+                        held.append(("mark", ()))
                     _emit_deny_event(tool_name, mint, lowered)
                     return _NAIVE_TWIN_TOO_LONG
     for twin in twins:
         if glue._every_computed_value_benign(twin):
             continue
+        if held is not None:
+            held.append(("mark", ()))
         verdict = _is_denied_once(
             twin,
             extra_patterns,
@@ -1636,3 +1657,55 @@ def is_denied(
         if verdict is not None:
             return verdict
     return None
+
+
+@sharing_views
+def is_denied(
+    tool_name: str,
+    extra_patterns: list[str] | None = None,
+    *,
+    denied_regexes: list[str] | None = None,
+    reason_notes: dict[str, str] | None = None,
+    waived: "frozenset[str]" = frozenset(),
+) -> str | None:
+    """:func:`_judge_with_twins`, with its SEL audit written for the final verdict only:
+    a refusal records one deny event against the command as submitted (never a twin's
+    text), and an allow records the first read's ``push_allowed`` at most once."""
+    if _AUDIT_HELD.get() is not None:  # a nested judgement: the outer one writes
+        return _judge_with_twins(
+            tool_name,
+            extra_patterns,
+            denied_regexes=denied_regexes,
+            reason_notes=reason_notes,
+            waived=waived,
+        )
+    held: "list[tuple[str, tuple[str, ...]]]" = []
+    token = _AUDIT_HELD.set(held)
+    try:
+        verdict = _judge_with_twins(
+            tool_name,
+            extra_patterns,
+            denied_regexes=denied_regexes,
+            reason_notes=reason_notes,
+            waived=waived,
+        )
+    finally:
+        _AUDIT_HELD.reset(token)
+    reads: "list[list[tuple[str, tuple[str, ...]]]]" = [[]]
+    for kind, args in held:
+        if kind == "mark":
+            reads.append([])
+        else:
+            reads[-1].append((kind, args))
+    if verdict is None:
+        for command in dict.fromkeys(args[0] for kind, args in reads[0] if kind == "push"):
+            _schedule_push_allow_audit(command)
+    elif len(reads) == 1:
+        for kind, args in reads[0]:
+            if kind == "deny":
+                _emit_deny_event(*args)
+    else:
+        deny = next((args for kind, args in reads[-1] if kind == "deny"), None)
+        if deny is not None:
+            _emit_deny_event(tool_name, deny[1], tool_name.lower())
+    return verdict

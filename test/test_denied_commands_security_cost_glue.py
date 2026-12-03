@@ -313,6 +313,63 @@ class TestNaiveTwinCap:
         assert verdict is not None and "glue-naive-twin-cap" in verdict
 
 
+class TestTwinReadsAuditOnlyTheFinalVerdict:
+    """The spaced-twin reads run the whole gate again; the SEL trail records only the
+    final verdict, against the command as submitted."""
+
+    @pytest.fixture
+    def sel_events(self, monkeypatch):
+        from kiro_crew.security import deny_gate
+
+        events: list = []
+
+        class _Capture:
+            def log(self, event) -> None:
+                events.append(event)
+
+        monkeypatch.setattr(deny_gate, "SecurityEventLog", lambda: _Capture())
+        return events
+
+    def test_a_refused_twin_records_one_deny_and_no_push_allow(self, sel_events):
+        command = (
+            'cd repo;STAMP=$(date +%F);git push origin feature/x; kirocrew chat -m "$STAMP"; '
+            "GH_TOKEN=$(gh auth token) gh pr view"
+        )
+        assert is_denied(command) is not None
+        kinds = [e.event_type for e in sel_events]
+        assert kinds.count("push_allowed") == 0, kinds
+        denies = [e for e in sel_events if e.event_type == "deny_event"]
+        assert len(denies) == 1, kinds
+        assert denies[0].operation == command
+
+    def test_an_allowed_glued_feature_push_records_one_push_allow(self, sel_events):
+        command = "cd r;X=$(date +%F);git push origin feature/x"
+        assert is_denied(command) is None
+        kinds = [e.event_type for e in sel_events]
+        assert kinds.count("push_allowed") == 1, kinds
+        assert "deny_event" not in kinds
+
+    def test_a_raise_inside_the_read_leaves_no_buffered_event_behind(self, sel_events, monkeypatch):
+        from kiro_crew.security import deny_gate
+
+        real = deny_gate._is_denied_once
+        calls = {"n": 0}
+
+        def boom(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("twin read failed")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(deny_gate, "_is_denied_once", boom)
+        with pytest.raises(RuntimeError):
+            is_denied("cd r;X=$(date +%F);git push origin feature/x; kirocrew chat -m $X")
+        monkeypatch.setattr(deny_gate, "_is_denied_once", real)
+        sel_events.clear()
+        assert is_denied("ls") is None
+        assert sel_events == []
+
+
 class TestSubstitutionDepthsStaysLinear:
     """``_substitution_depths`` keeps a running count of open substitutions; summing the
     open-paren stack at every character made 20 KB of nested ``(`` O(n * depth)."""
