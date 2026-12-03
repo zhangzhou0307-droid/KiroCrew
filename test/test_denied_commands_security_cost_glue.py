@@ -301,16 +301,50 @@ class TestNaiveTwinCap:
         verdict = is_denied(command)
         assert verdict is not None and "glue-naive-twin-cap" in verdict
 
-    def test_known_over_refusal_a_long_cat_heredoc_with_a_query_url(self):
-        # Pinned over-refusal: the ``?`` of each link is glob machinery to the self floor,
-        # and this ``cat > file`` body is not blanked by the data view, so the cap refuses.
-        # shortcut: a harmless note past the cap is refused; upgrade when the data view
-        # blanks a redirected ``cat`` body.
-        url = "".join("Its a doc line with a link https://x.example/?a=1&b=2\n" for _ in range(80))
-        command = "cat > notes.md <<'EOF'\n" + url + "Don't forget\nEOF\ngit add notes.md"
+    _URLS = "".join("Its a doc line with a link https://x.example/?a=1&b=2\n" for _ in range(80))
+    _PAD = "echo line text here\n" * 220
+    _MINT = "true;T=$(echo token); kirocrew $T\n"
+
+    @classmethod
+    def _note(cls, target: str, after: str) -> str:
+        return f"cat > {target} <<'EOF'\n" + cls._URLS + "Don't forget\nEOF\n" + after
+
+    def test_a_long_note_written_then_added_keeps_its_answer(self):
+        # The body is quoted data a bare ``cat`` writes to a plain path, and the only other
+        # command is ``git add`` of plain paths, so no shell reads it: the cap does not apply.
+        command = self._note("notes.md", "git add notes.md")
         assert len(command) > 4000
-        verdict = is_denied(command)
-        assert verdict is not None and "glue-naive-twin-cap" in verdict
+        assert is_denied(command) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat <<'E' | bash\n# it's\n" + _PAD + _MINT + "E",
+            "cat > f.sh <<'E'\n# it's\n" + _PAD + _MINT + "E\ngit add f.sh; sh f.sh",
+            "cat > .git/hooks/pre-commit <<'E'\n# it's\n" + _PAD + _MINT + "E\ngit commit -m x",
+            "tee f.sh <<'E'\n# it's\n" + _PAD + _MINT + "E\ntrue;sh f.sh",
+        ],
+    )
+    def test_a_body_a_shell_can_reach_stays_refused(self, command):
+        assert len(command) > 4000
+        assert is_denied(command) is not None
+
+    @pytest.mark.parametrize(
+        "target, after",
+        [
+            (".gitattributes", "git add .gitattributes"),
+            (".git/config", "git add f"),
+            (".git/info/attributes", "git add f"),
+            ("/abs/path/attributes", "git add f"),
+            ("../x", "git add f"),
+            ("f", "git -c filter.x.clean=sh add f"),
+            ("f", "GIT_CONFIG_GLOBAL=f git add f"),
+            ("f", "git add -p f"),
+            ("notes.md", "git add notes.md;T=$(echo token);kirocrew $T"),
+        ],
+    )
+    def test_a_write_target_or_git_add_off_the_allowlist_keeps_the_cap(self, target, after):
+        assert is_denied(self._note(target, after)) is not None
 
 
 class TestTwinReadsAuditOnlyTheFinalVerdict:

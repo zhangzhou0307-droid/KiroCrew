@@ -117,6 +117,101 @@ def _quote_walk_closes(text: str) -> bool:
     return state == 0
 
 
+#: A write target or ``git add`` path the cap may trust: relative, plain characters only.
+_PLAIN_PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-/]*")
+_REDIRECT_OUT_RE = re.compile(r"(?:1)?(>>?)(.*)", re.S)
+
+
+def _plain_relative_path(word: str) -> bool:
+    """A literal relative path that names no git control file: no ``..``, no leading
+    ``/``, ``~``, ``$`` or ``.git``, and no component named ``attributes`` or ``config``."""
+    if not _PLAIN_PATH_RE.fullmatch(word) or word.startswith(".git"):
+        return False
+    parts = word.split("/")
+    return ".." not in parts and not ({"attributes", "config"} & set(parts))
+
+
+def _heredoc_write_target_ok(cmd: "object") -> bool:
+    """*cmd* is a bare ``cat`` or ``tee`` whose output goes nowhere else or to one plain
+    relative path, with no other operand or option."""
+    argv = [w.raw for w in cmd.argv]  # type: ignore[attr-defined]
+    outs: "list[str]" = []
+    for op, target in cmd.redirects:  # type: ignore[attr-defined]
+        if op.raw.startswith("<<"):
+            continue
+        match = _REDIRECT_OUT_RE.fullmatch(op.raw)
+        if match is None:
+            return False
+        outs.append(match.group(2) or (target.raw if target is not None else ""))
+    if argv == ["cat"]:
+        paths = outs
+    elif len(argv) == 2 and argv[0] == "tee" and not outs:
+        paths = argv[1:]
+    else:
+        return False
+    return len(paths) <= 1 and all(_plain_relative_path(p) for p in paths)
+
+
+def _git_add_of_plain_paths(argv: "list[str]") -> bool:
+    """``git add [--] <path>...`` with plain relative paths only: no option, no ``-c``."""
+    if argv[:2] != ["git", "add"]:
+        return False
+    paths = argv[3:] if argv[2:3] == ["--"] else argv[2:]
+    return bool(paths) and all(_plain_relative_path(p) for p in paths)
+
+
+def _cap_data_view(text: str) -> "str | None":
+    """*text* with each quoted here-document body blanked, when that body provably reaches
+    no shell: its command is a bare ``cat`` / ``tee`` writing nowhere or to one plain
+    relative path, nothing outside the bodies pipes, groups, substitutes or backgrounds,
+    and every other command is read-only (``is_read_only_bash``), a plain ``cd`` or a
+    ``git add`` of plain paths. ``None`` when that cannot be proven. Only the cap reads it."""
+    if "<<" not in text or "\r" in text:
+        return None
+    from .argv_floor_self import _any_decorated_heredoc_tag, _is_plain_cd
+    from .readonly_bash import is_read_only_bash
+    from .shell_commands import read_commands
+
+    lower = text.lower()
+    if _any_decorated_heredoc_tag(lower) or any(
+        "<<" in line and line.endswith("\\") for line in text.split("\n")
+    ):
+        return None
+    commands = read_commands(text, heredocs=True)
+    docs = sorted((d.start, d.end) for c in commands for d in c.heredocs)
+    outside, pos = [], 0
+    for start, end in docs:
+        outside.append(text[pos:start])
+        pos = max(pos, end)
+    outside.append(text[pos:])
+    rest = "".join(outside)
+    if not docs or any(ch in rest for ch in "|(){}`") or "&" in rest.replace("&&", ""):
+        return None
+    view = text
+    for cmd in commands:
+        argv = [w.raw for w in cmd.argv]
+        if not argv:
+            continue
+        if cmd.heredocs:
+            if not all(d.quoted and d.tail >= 0 for d in cmd.heredocs):
+                return None
+            if not _heredoc_write_target_ok(cmd):
+                return None
+            for d in cmd.heredocs:
+                view = (
+                    view[: d.start] + re.sub(r"[^\n]", " ", view[d.start : d.end]) + view[d.end :]
+                )
+            continue
+        start, end = cmd.steps[0].start, cmd.steps[-1].end
+        if not text[start:end].startswith(argv[0]):
+            return None  # an assignment or redirect before the program (GIT_DIR=x git add)
+        if _is_plain_cd(cmd, lower) or _git_add_of_plain_paths(argv):
+            continue
+        if not is_read_only_bash(text[start:end]):
+            return None
+    return view
+
+
 def _naively_spaced(text: str) -> str:
     """*text* with a space after every ``;``, ``&`` or ``|`` glued to the next character,
     quoted or not: the spaced twin read when the quote walk cannot place the separators."""

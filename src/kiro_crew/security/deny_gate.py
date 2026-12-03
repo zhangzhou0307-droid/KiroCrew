@@ -1617,6 +1617,12 @@ def _judge_with_twins(
             naive = glue._naively_spaced(tool_name)
             if naive != tool_name and naive not in twins:
                 twins.append(naive)
+        elif (data := glue._cap_data_view(tool_name)) is not None and glue._quote_walk_closes(data):
+            # Every unproven quote sat in a here-document body no shell reads: the line
+            # with those bodies blanked is the one bash runs, so read its spaced twin.
+            blanked = glue._spaced(data)
+            if blanked != tool_name and blanked not in twins:
+                twins.append(blanked)
         else:
             # The naive twin is read by the whole gate again; past this length that read
             # costs seconds, so a command that could reach the product CLI is refused
