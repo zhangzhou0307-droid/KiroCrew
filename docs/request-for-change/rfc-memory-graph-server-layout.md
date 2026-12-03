@@ -43,9 +43,8 @@ This RFC proposes:
 - **Draw memories at every zoom.** The browser asks for the nodes inside the
   view box at every zoom and draws each box as soon as its last page lands; there is no
   cluster stage. A store of any size is read whole and every dot is drawn at
-  every zoom. The overview's clusters name the topics, colour and ink their
-  dots, and draw each topic's own round, dim, under its dots, so a topic reads
-  as one whole round from the first frame. Search and box select run on the server
+  every zoom. The overview's clusters name the topics and colour and ink their
+  dots; nothing is drawn under the dots. Search and box select run on the server
   over every node. This replaced "zoomed out, the server sends clusters" on
   2026-12-03, after Ray's finding on a real 22k store: the discs carried no
   meaning for him, and while vectors were being filled they hid the dots
@@ -202,7 +201,7 @@ scoping as today's graph route, and none of it is tied to a renderer:
 
 | Route | Returns |
 |---|---|
-| `GET /api/memory/graph/overview?store=` | clusters with position, radius and count (the topic names and rounds, the dots' colour and ink), plus totals, bounds, `layout` and `revision` (moves whenever a node page could differ, so the browser reads nodes again only then) |
+| `GET /api/memory/graph/overview?store=` | clusters with position, radius and count (the topic names, the dots' colour and ink), plus totals, bounds, `layout` and `revision` (moves whenever a node page could differ, so the browser reads nodes again only then) |
 | `GET /api/memory/graph/nodes?store=&bbox=&kinds=&cursor=&limit=` | nodes in the box, heaviest first, at most 2,000 per page, with a cursor |
 | `GET /api/memory/graph/search?store=&q=&mode=&kind=` | id and position of every record the Memories list lists for the same words |
 | `GET /api/memory/graph/select?store=&bbox=&kind=` | how many nodes the box holds, loaded or not |
@@ -372,8 +371,8 @@ decisions were made while building it, in
 - **Cluster labels: yes.** The build names each cluster by its most
   distinctive tokens, with no model call, and the overview shows them.
 - **Dots at every zoom, no cluster discs** (Ray, 2026-12-03, §1). Every
-  loaded dot is drawn for a store of any size, over its topic's own dim round,
-  so each topic reads as one whole round from the first frame. A tap on a
+  loaded dot is drawn for a store of any size. Nothing is drawn under the dots
+  (Ray, 2026-12-03: the tinted round under each topic goes). A tap on a
   topic's name flies into the topic, as a tap on its disc did. A touch screen
   has no hover, so a tapped memory's detail names its topic and that topic's
   count. A memory forgotten from the Graph tab leaves the canvas when the
