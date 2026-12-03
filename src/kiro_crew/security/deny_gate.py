@@ -1557,9 +1557,10 @@ def audit_injection_dropped(
 
 
 _NAIVE_TWIN_TOO_LONG = (
-    "Blocked by security policy: a command with a separator glued before an assignment, "
-    "whose quoting cannot be proven, is too long to read as its spaced spelling.\n"
-    "Put a space after each `;`, `&` or `|`, or split the command. "
+    "Blocked by security policy: this command is too long to verify its separators glued "
+    "before an assignment, because its quoting cannot be proven (an unmatched quote, for "
+    "example an apostrophe in a comment or here-document).\n"
+    "Split the command into shorter commands. "
     "Refusal diagnostic: rule=credential-exfil-kirocrew-token component=glue-naive-twin-cap"
 )
 
@@ -1611,7 +1612,17 @@ def is_denied(
             )
             view = lowered if guarded else _argv_self._heredoc_data_view(tool_name).lower()
             if _argv_self._self_floor_can_fire(view):
-                return _NAIVE_TWIN_TOO_LONG
+                _rules = _submodule("denied_rules")
+                mint = _rules._SELF_PROTECTION_FLOOR_BY_ID["credential-exfil-kirocrew-token"]
+                # The rule's effective set, as _is_denied_once reads it: an operator who
+                # disabled the mint rule has disabled this refusal too. Never waived.
+                if denied_regexes is None:
+                    denied_regexes = _rules.compute_effective_denied(
+                        _rules.BUILTIN_DENIED_RULES, (), False, (), ()
+                    )
+                if mint in denied_regexes:
+                    _emit_deny_event(tool_name, mint, lowered)
+                    return _NAIVE_TWIN_TOO_LONG
     for twin in twins:
         if glue._every_computed_value_benign(twin):
             continue

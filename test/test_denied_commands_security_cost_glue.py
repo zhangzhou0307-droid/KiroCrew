@@ -258,6 +258,41 @@ class TestNaiveTwinCap:
         verdict = is_denied(command)
         assert verdict is not None and "glue-naive-twin-cap" in verdict
 
+    _CAPPED = "# don't " + "x" * 3990 + '\ntrue;T=$(date); kirocrew chat -m "$T"'
+
+    @staticmethod
+    def _mint_pattern() -> str:
+        from kiro_crew.security import denied_rules
+
+        return denied_rules._SELF_PROTECTION_FLOOR_BY_ID["credential-exfil-kirocrew-token"]
+
+    def test_the_cap_refusal_writes_one_sel_deny_event(self, monkeypatch):
+        from kiro_crew.security import deny_gate
+
+        events: list[str] = []
+        monkeypatch.setattr(
+            deny_gate, "_emit_deny_event", lambda _t, pattern, *_a, **_k: events.append(pattern)
+        )
+        verdict = is_denied(self._CAPPED)
+        assert verdict is not None and "glue-naive-twin-cap" in verdict
+        assert "Put a space" not in verdict
+        assert events == [self._mint_pattern()]
+
+    def test_the_cap_stays_off_while_the_mint_rule_is_disabled(self):
+        from kiro_crew.security import denied_rules
+
+        effective = denied_rules.compute_effective_denied(
+            denied_rules.BUILTIN_DENIED_RULES, (), False, (), ()
+        )
+        disabled = [p for p in effective if p != self._mint_pattern()]
+        assert is_denied(self._CAPPED, denied_regexes=disabled) is None
+
+    def test_a_waiver_does_not_lift_the_cap(self):
+        # The mint rule is a self-guard rule: no waiver reaches it, here as at its floor.
+        waived = frozenset({self._mint_pattern(), "credential-exfil-kirocrew-token"})
+        verdict = is_denied(self._CAPPED, waived=waived)
+        assert verdict is not None and "glue-naive-twin-cap" in verdict
+
     def test_known_over_refusal_a_long_comment_then_a_glued_cli_call(self):
         # Pinned over-refusal: a real glued assignment before a CLI call past the cap is
         # refused without the naive read even when the assignment is harmless.
