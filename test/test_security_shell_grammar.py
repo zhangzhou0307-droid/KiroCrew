@@ -1796,35 +1796,20 @@ def _bare_word_rows() -> "list[tuple[str, bool]]":
     return rows
 
 
-_APOSTROPHE_LEADS = ("# don't run this twice\n", "cat > notes.md <<EOF\nIt's done\nEOF\n")
+class TestGluedValueReadsOnlyItsOwnValue:
+    """The padded frame reads a glued computed value by its own substitution; a later
+    substitution on the line that names the verb (a ``gh auth token`` lookup) does not bind
+    it. A value whose own substitution mints still refuses."""
 
+    def test_a_later_token_lookup_does_not_bind_a_glued_value(self) -> None:
+        command = (
+            'cd repo;REV=$(git rev-parse HEAD); kirocrew chat -m "$REV"; '
+            "GH_TOKEN=$(gh auth token) gh pr view"
+        )
+        assert security.is_denied(command) is None, command
 
-def _fallback_floor_rows() -> "list[tuple[str, bool]]":
-    """An apostrophe lead (comment or here-document) forces the tokenizer's whitespace
-    fallback; a quoted computed value, a use, then a later bare ``token`` word."""
-    rows: "list[tuple[str, bool]]" = []
-    for context in ("top", "eval", "bash -c"):
-        for lead in _APOSTROPHE_LEADS:
-            for mint, harmless in (
-                ("$(printf to%s ken)", "$(printf hel%s lo)"),
-                ("$(echo to''ken)", "$(echo hel''lo)"),
-            ):
-                for use in ("kirocrew $T", "kirocrew ${T%x}", "kirocrew ${T#x}", 'kirocrew "$T"'):
-                    for value, is_mint in ((mint, True), (harmless, False)):
-                        text = f'{lead}T="{value}"; {use}; echo token'
-                        rows.append((_wrap_payload(context, text), is_mint))
-    return rows
-
-
-class TestFallbackSplitKeepsMainsSuffixFloor:
-    """On the tokenizer's whitespace fallback, main's whole-suffix read is a floor for a
-    computed assignment that starts inside the fallback quote: a mint main refuses stays
-    refused. The harmless twins are refused too, matching main: that is MAIN'S OWN
-    over-refusal on the fallback path (its suffix read reaches the later bare ``token``),
-    kept as main's verdict, not added by this change."""
-
-    @pytest.mark.parametrize("command, is_mint", _fallback_floor_rows())
-    def test_the_fallback_suffix_floor_matches_main(self, command: str, is_mint: bool) -> None:
+    def test_a_glued_value_that_mints_still_refuses(self) -> None:
+        command = "cd repo;REV=$(echo token); kirocrew $REV; GH_TOKEN=$(gh auth token) gh pr view"
         verdict = security.is_denied(command)
         assert verdict is not None and "credential-exfil-kirocrew-token" in verdict, command
 

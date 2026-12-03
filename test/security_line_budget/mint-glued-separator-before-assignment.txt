@@ -1,4 +1,4 @@
-+1088
++804
 A control operator glued before an assignment (true;T=token; kirocrew $T) hid the
 assignment from the credential-mint resolver, because shlex keeps it in one token
 that does not begin with an assignment. The new shell_normalizer_glue.py uses
@@ -59,6 +59,5 @@ raw-clear names, and computes it once per command through a substitution span tr
 chain stays linear. The glue module reaches reader-owned helpers through the package's
 lazy _submodule seam instead of importing the reader, and the reader reads
 _decode_shell_quoted_literals from its escapes owner through the same seam.
-Tokens the span tree cannot place by offset (after a lone quote, inside a backtick span or
-a $( ) body that holds one) are answered in one right-to-left pass that reads mint words
-only inside substitution bodies, so a bare argument word is data and the gate stays linear.
+Frames without a glued separator read computed assignments with main's whole-suffix
+reader; the padded frame reads a glued value by its own substitution only.

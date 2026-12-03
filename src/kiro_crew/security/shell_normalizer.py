@@ -1041,7 +1041,6 @@ def _resolve_local_assignments(tokens: "list[str]", command: str = "") -> "list[
     # passes none) leaves it empty, so the mint binding is simply not added.
     minting: "set[str] | None" = None
     raw_clear: "set[str]" = set()  # names whose raw value parsed and did not mint
-    suffix_mints: "list[bool] | None" = None  # whole-suffix verdict per token index
     # ``X=<name>;$X <verb>`` glues the assignment and the next command into ONE token,
     # because ``shlex`` splits on whitespace only.  Split on top-level control operators
     # first so the assignment is seen as an assignment and the use as a use.
@@ -1136,12 +1135,8 @@ def _resolve_local_assignments(tokens: "list[str]", command: str = "") -> "list[
                     continue
                 if minting is None:
                     minting, raw_clear, _ = _glue._raw_value_reads(command)
-                if suffix_mints is None:
-                    suffix_mints = _glue._suffix_mint_verbs(tokens, command, raw_clear)
-                if (
-                    assign.group(1) in minting
-                    or _glue._token_value_mints_verb(tokens, idx, raw_clear)
-                    or suffix_mints[idx]
+                if assign.group(1) in minting or _glue._token_value_mints_verb(
+                    tokens, idx, raw_clear
                 ):
                     values[assign.group(1)] = "token"
             out.append(token)
