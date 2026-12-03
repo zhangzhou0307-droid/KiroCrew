@@ -305,7 +305,7 @@ describe('InstancesViewport origin embeddability', () => {
     renderWithProviders(<InstancesViewport />, { store })
 
     await waitFor(() =>
-      expect(document.body.textContent).toContain('This pane needs a local dashboard address'),
+      expect(document.body.textContent).toContain('Allow opening remote crews from this address'),
     )
     // No doomed iframe, no timeout-error card.
     expect(document.querySelector('iframe')).toBeNull()
@@ -318,7 +318,7 @@ describe('InstancesViewport origin embeddability', () => {
     renderWithProviders(<InstancesViewport />, { store })
 
     await waitFor(() => expect(document.querySelector('iframe')).not.toBeNull())
-    expect(document.body.textContent).not.toContain('This pane needs a local dashboard address')
+    expect(document.body.textContent).not.toContain('Allow opening remote crews from this address')
   })
 
   it('keeps the pane src on http even under an https loopback parent (plain-http forwarded port)', async () => {
@@ -343,7 +343,7 @@ describe('InstancesViewport origin embeddability', () => {
       const store = warmStore()
       const { unmount } = renderWithProviders(<InstancesViewport />, { store })
       await waitFor(() =>
-        expect(document.body.textContent).toContain('This pane needs a local dashboard address'),
+        expect(document.body.textContent).toContain('Allow opening remote crews from this address'),
       )
       expect(document.querySelector('iframe')).toBeNull()
       unmount()
@@ -370,7 +370,7 @@ describe('InstancesViewport origin embeddability', () => {
     renderWithProviders(<InstancesViewport />, { store })
 
     await waitFor(() =>
-      expect(document.body.textContent).toContain('This pane needs a local dashboard address'),
+      expect(document.body.textContent).toContain('Allow opening remote crews from this address'),
     )
     // The card renders (viewport did not take the empty-warm `return null`
     // path that blanked the window), with no doomed iframe mounted.
