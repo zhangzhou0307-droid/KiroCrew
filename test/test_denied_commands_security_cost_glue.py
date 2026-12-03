@@ -370,6 +370,21 @@ class TestTwinReadsAuditOnlyTheFinalVerdict:
         assert sel_events == []
 
 
+class TestFullLineCommentBlankingStaysLinear:
+    """Blanking full-line comments for the raw value walk reads each line once."""
+
+    def test_many_comment_lines_are_linear(self):
+        from kiro_crew.security import shell_normalizer_glue as glue
+
+        def work_of(n: int) -> int:
+            command = "# a note\nx=1\n" * n + "true;T=1"
+            return _interpreter_work(lambda: glue._full_line_comments_blanked(command))
+
+        work = [work_of(200 * k) for k in range(1, 6)]
+        for i in range(3):
+            assert _linear_work(work[i : i + 3]), work
+
+
 class TestSubstitutionDepthsStaysLinear:
     """``_substitution_depths`` keeps a running count of open substitutions; summing the
     open-paren stack at every character made 20 KB of nested ``(`` O(n * depth)."""

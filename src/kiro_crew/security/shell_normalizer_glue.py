@@ -298,7 +298,7 @@ def _raw_value_reads(command: str) -> "tuple[set[str], set[str], set[str]]":
     # A payload frame reaches the inner shell with its outer double-quote escapes already
     # removed (``\$`` -> ``$``, ``\"`` -> ``"`` ...), so the raw walk reads that same view;
     # an escaped opener it runs is a live one here too.
-    command = _double_quote_unescape(command)
+    command = _full_line_comments_blanked(_double_quote_unescape(command))
     names: "set[str]" = set()
     clear: "set[str]" = set()
     unclear: "set[str]" = set()
@@ -309,6 +309,27 @@ def _raw_value_reads(command: str) -> "tuple[set[str], set[str], set[str]]":
     for text, depth in work:
         _walk_raw_values(text, depth, work, names, clear, unclear)
     return names, clear - unclear - names, unclear
+
+
+def _full_line_comments_blanked(command: str) -> str:
+    """*command* with each full-line comment blanked: a line whose first non-blank
+    character is ``#``, met while the quote walk is closed at its start. Bash reads such
+    a line as a comment, so its apostrophe opens nothing. Only the raw value walk reads
+    this view; the frames, ``_spaced`` and the naive twin keep the text as written."""
+    if "#" not in command:
+        return command
+    kept: "list[str]" = []
+    state = 0
+    joined = False  # the line before ended in a backslash: bash joins this one onto it
+    for line in command.split("\n"):
+        if state == 0 and not joined and line.lstrip(" \t").startswith("#"):
+            kept.append(" " * len(line))
+            continue
+        for step in _iter_shell_chars(line + "\n", state):
+            state = step.state
+        joined = line.endswith("\\")
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def _walk_raw_values(
