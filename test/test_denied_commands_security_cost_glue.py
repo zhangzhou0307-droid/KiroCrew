@@ -386,6 +386,45 @@ class TestNaiveTwinCap:
         assert is_denied(command) is None
 
 
+class TestCapNameCheckReadsBodiesThatStayData:
+    """Past the cap, a here-document body that provably stays data may name the product."""
+
+    _NOTE = "It's here\n" + "".join(
+        "See kirocrew docs https://example.com/s?q=1&label=x\n" for _ in range(80)
+    )
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat > /tmp/pr.md <<'EOF'\n" + _NOTE + "EOF",
+            "gh issue comment 5 --body-file - <<'EOF'\n" + _NOTE + "EOF",
+            "git commit -F - <<'EOF'\n" + _NOTE + "EOF",
+        ],
+    )
+    def test_a_body_that_stays_data_may_name_the_product(self, command):
+        assert len(command) > 4000
+        assert is_denied(command) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat > /tmp/../etc/profile.d/x.sh <<'E'\n" + _NOTE + "E",
+            "cat > /tmp/x.sh <<'E'\n" + _NOTE + "E\nsh /tmp/x.sh",
+            "cat > /tmp/x.sh <<'E'\n" + _NOTE + "E\n. x.sh",
+            "cat > /tmp/$D/x <<'E'\n" + _NOTE + "E",
+            "cat > ~/bin/x <<'E'\n" + _NOTE + "E\nx",
+            "cat > .git/hooks/pre-commit <<'E'\n" + _NOTE + "E\ngit commit -m x",
+            "tee run.sh <<'E'\n" + _NOTE + "E\nsh run.sh",
+            # KNOWN OVER-REFUSAL: the written path is named later, so the body keeps
+            # the name check even though ``gh`` only reads it.
+            "cat > /tmp/pr.md <<'EOF'\n" + _NOTE + "EOF\ngh pr create --body-file /tmp/pr.md",
+        ],
+    )
+    def test_a_body_a_later_command_may_run_keeps_the_name_check(self, command):
+        assert len(command) > 4000
+        assert is_denied(command) is not None
+
+
 class TestTwinReadsAuditOnlyTheFinalVerdict:
     """The spaced-twin reads run the whole gate again; the SEL trail records only the
     final verdict, against the command as submitted."""

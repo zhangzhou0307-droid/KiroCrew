@@ -117,6 +117,47 @@ def _quote_walk_closes(text: str) -> bool:
     return state == 0
 
 
+_REDIRECT_OUT_RE = re.compile(r"1?(>>?)(.*)", re.S)
+
+
+def _literal_tmp_file(path: str) -> bool:
+    """A literal file path under ``/tmp/``: no ``..`` segment, no expansion, glob, quote
+    or backslash, and not ``/tmp`` itself or a directory."""
+    if not path.startswith("/tmp/") or path.endswith("/") or len(path) <= len("/tmp/"):
+        return False
+    if any(ch in path for ch in "$`*?[]{}~\\'\""):
+        return False
+    return ".." not in path.split("/")
+
+
+def _heredoc_stays_data(cmd: "object", text: str) -> bool:
+    """Whether the here-document bodies of *cmd* provably stay data: its owner is ``cat``,
+    ``tee``, ``gh ... --body-file -`` or ``git commit -F -``, and any file it writes is
+    a path not under ``.git``, ``~`` or ``/`` that the rest of *text* never names."""
+    argv = [w.raw for w in cmd.argv]  # type: ignore[attr-defined]
+    pairs = list(zip(argv, argv[1:]))
+    if not (
+        argv[:1] in (["cat"], ["tee"])
+        or (argv[:1] == ["gh"] and ("--body-file", "-") in pairs)
+        or (argv[:2] == ["git", "commit"] and ("-F", "-") in pairs)
+    ):
+        return False
+    paths = argv[1:] if argv[:1] == ["tee"] else []
+    for op, target in cmd.redirects:  # type: ignore[attr-defined]
+        match = None if op.raw.startswith("<") else _REDIRECT_OUT_RE.fullmatch(op.raw)
+        if match is not None:
+            paths.append(match.group(2) or (target.raw if target is not None else ""))
+    ends = [d.end for d in cmd.heredocs]  # type: ignore[attr-defined]
+    later = text[max([cmd.steps[-1].end, *ends]) :]  # type: ignore[attr-defined]
+    for path in paths:
+        if not path or (path.startswith((".git", "~", "/", "$")) and not _literal_tmp_file(path)):
+            return False
+        for name in {path, path.rsplit("/", 1)[-1]}:
+            if re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", later):
+                return False
+    return True
+
+
 def _cap_could_mint(text: str) -> bool:
     """Whether a command past the naive-twin cap must be refused: true when spacing its
     separators could let it mint. That is when the text outside its here-document
@@ -138,12 +179,23 @@ def _cap_could_mint(text: str) -> bool:
     outside = reader._heredoc_body_quotes_literal(text)
     if not _quote_walk_closes(outside):
         return True
+
+    def names_product(view: str) -> bool:
+        joined = _shell_join_continuations(view.lower())
+        return (
+            _SELF_FLOOR_NAME_HINT_RE.search(_SELF_FLOOR_QUOTE_JUNK_RE.sub("", joined)) is not None
+        )
+
     # Cheapest first: (b) is one regex, (c) one read, (a) a full tokenization.
-    joined = _shell_join_continuations(text.lower())
-    if _SELF_FLOOR_NAME_HINT_RE.search(_SELF_FLOOR_QUOTE_JUNK_RE.sub("", joined)):
+    if names_product(outside):
         return True
+    commands = read_commands(text, heredocs=True)
+    for cmd in commands:
+        if cmd.heredocs and not _heredoc_stays_data(cmd, text):
+            if any(names_product(text[d.start : d.end]) for d in cmd.heredocs):
+                return True
     runners = _NESTED_SHELL_PROGRAMS | _NESTED_SHELL_VERBS | _PROGRAM_RUNNERS | set(_WRAPPERS)
-    for cmd in read_commands(text, heredocs=True):
+    for cmd in commands:
         words = [w.raw for w in cmd.argv]
         while words and _SHELL_ASSIGN_RE.match(words[0]):
             words = words[1:]
