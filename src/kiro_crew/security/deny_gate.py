@@ -692,6 +692,7 @@ def _is_denied_once(
     denied_regexes: list[str] | None = None,
     reason_notes: dict[str, str] | None = None,
     waived: "frozenset[str]" = frozenset(),
+    waiver: "_DenyWaiver | None" = None,
 ) -> str | None:
     """Check tool name against the built-in/effective + extra deny patterns.
 
@@ -785,7 +786,8 @@ def _is_denied_once(
 
     lower = tool_name.lower()
     _submodule("shell_normalizer")._keep_submitted_command(tool_name)
-    waive = _DenyWaiver(tool_name, frozenset(waived))
+    # One judgement's waiver, shared by its twin reads, audits each key once.
+    waive = waiver if waiver is not None else _DenyWaiver(tool_name, frozenset(waived))
 
     def _reason(
         matched: str,
@@ -1593,6 +1595,7 @@ def _judge_with_twins(
     gets, unless every computed assignment on it is strictly BENIGN. Each read after the
     first starts with a ``mark`` in the held audit, so :func:`is_denied` can tell them
     apart."""
+    waiver = _DenyWaiver(tool_name, frozenset(waived))
     held = _AUDIT_HELD.get()
     verdict = _is_denied_once(
         tool_name,
@@ -1600,6 +1603,7 @@ def _judge_with_twins(
         denied_regexes=denied_regexes,
         reason_notes=reason_notes,
         waived=waived,
+        waiver=waiver,
     )
     if verdict is not None or not isinstance(tool_name, str):
         return verdict
@@ -1646,6 +1650,7 @@ def _judge_with_twins(
             denied_regexes=denied_regexes,
             reason_notes=reason_notes,
             waived=waived,
+            waiver=waiver,
         )
         if verdict is not None:
             return verdict

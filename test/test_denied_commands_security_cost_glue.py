@@ -461,6 +461,39 @@ class TestTwinReadsAuditOnlyTheFinalVerdict:
         assert kinds.count("push_allowed") == 1, kinds
         assert "deny_event" not in kinds
 
+    _WAIVED_ROW = "echo hello-waived"
+
+    def _waived_call(self):
+        from kiro_crew.security import denied_rules
+
+        effective = denied_rules.compute_effective_denied(
+            denied_rules.BUILTIN_DENIED_RULES, (), False, (), ()
+        )
+        command = "true;T=$(date +%F); " + self._WAIVED_ROW
+        return command, lambda: is_denied(
+            command,
+            denied_regexes=[*effective, self._WAIVED_ROW],
+            waived=frozenset({self._WAIVED_ROW}),
+        )
+
+    def test_a_waived_key_is_audited_once_for_the_submitted_command(self, sel_events):
+        command, call = self._waived_call()
+        assert call() is None
+        exceptions = [e for e in sel_events if e.event_type == "deny_exception"]
+        assert len(exceptions) == 1, [e.event_type for e in sel_events]
+        assert exceptions[0].operation == command
+
+    def test_a_failed_waiver_write_keeps_the_refusal(self, monkeypatch):
+        from kiro_crew.security import deny_gate
+
+        class _Broken:
+            def log(self, event) -> None:
+                raise OSError("log is full")
+
+        monkeypatch.setattr(deny_gate, "SecurityEventLog", lambda: _Broken())
+        _command, call = self._waived_call()
+        assert call() is not None
+
     def test_a_raise_inside_the_read_leaves_no_buffered_event_behind(self, sel_events, monkeypatch):
         from kiro_crew.security import deny_gate
 
