@@ -172,5 +172,8 @@
  *
  * Level 48 adds the checkout pin and build state to `pod status --json` and the service
  * unit and home to each `pod ls --json` row; the dashboard gains nothing at that level.
+ *
+ * Level 49 adds `--expect-checkout` on `pod down`, a stop that refuses unless the pod is
+ * pinned to the named checkout; the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 48
+export const APP_SDK_LEVEL = 49

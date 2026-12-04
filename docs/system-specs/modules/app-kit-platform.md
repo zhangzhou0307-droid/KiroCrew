@@ -8823,7 +8823,8 @@ level 45 adds `ChatPanel`'s `onStatus` (Embedded chat `hide`, its `ChatPanel` st
 level 46 adds the backend SDK's `read_prefix_nofollow` and `vetted_executable` (§40).
 level 47 adds `ChatEmbed`'s `onStatus` (its `ChatEmbed` status paragraph);
 level 48 adds the checkout pin and build state to `pod status --json` and the service unit
-and home to each `pod ls --json` row (§40).
+and home to each `pod ls --json` row (§40);
+level 49 adds `--expect-checkout` on `pod down` (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27 and 46, so an app that needs one
@@ -12638,6 +12639,25 @@ the fail-open `read_env_file` never stands in for it; no checkout, or any probe 
 always printed. The text form of `pod status` is unchanged and reads no pin. Orphaned pod homes
 stay `pod prune --dry-run --json`'s, and every lifecycle verb (`up`, `down`, `restart`,
 `token`, `api`, `provision`) keeps its own checks.
+
+Level 49 adds the compare-and-act form an app needs to stop a pod only when it is the one
+it means: `pod down <name> --expect-checkout <path>`. Inside `pod down`'s own hold of
+`pod_name_mutex`, before anything is stopped, `read_json.pin_refusal` reads the pin with
+`read_json.pin` and answers `None` only for a `pinned` checkout that is the same directory
+as `<path>` by the file system's identity (`os.path.samefile`: device and inode, or volume
+and file index on Windows), so two checkouts whose paths differ only in case stay two
+wherever the directory is case-sensitive. Only when one of the two does not exist are the
+`os.path.realpath` spellings compared, exactly and never case-folded. Every other answer
+refuses: an `absent`, `unset` or `unreadable` pin, another checkout, an empty `<path>`, and
+a path whose identity cannot be read. A refusal writes one SEL row, operation `pod.down`, outcome
+`denied`, resources `name=<pod>`, error the reason (`the pod's checkout pin is <state>`,
+`the pod is pinned to another checkout`, `no checkout was named to expect`, `the pinned
+checkout cannot be compared`), and exits 1 with `pod: <name>: <reason>; nothing was
+stopped`, the unit, the home and the env file left as they were. Because the read, the
+stop, the home reclaim and the env-file removal all run under the one lock that `pod up`
+pins a checkout under, a concurrent `up` cannot re-pin the name between the check and the
+stop, and the app needs no lock of its own across processes. Without the flag `pod down`
+is unchanged. Pinned by `test/test_pod_down_expect_checkout.py`.
 
 *Security.* Nothing here starts, stops, mints or writes, and no verb gains reach: each
 field is a fact the CLI already read for its own verbs, now printed. The pin read is the

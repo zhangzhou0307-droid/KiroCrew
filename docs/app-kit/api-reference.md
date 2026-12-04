@@ -3875,7 +3875,8 @@ the pool's [tool allowlist and step and credit caps](#a-tasks-limits-level-43), 
 `ChatPanel`'s [`onStatus`](#native-chat-panel), and level 46 adds
 the backend SDK's `read_prefix_nofollow` and `vetted_executable`, and level 48 adds the
 checkout pin (`pin`, `checkout`) and build state (`build`) to `pod status --json` and the
-service unit and home to each `pod ls --json` row;
+service unit and home to each `pod ls --json` row, and level 49 adds `--expect-checkout` on
+`pod down`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

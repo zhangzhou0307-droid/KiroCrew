@@ -278,6 +278,11 @@ own name with no link followed and answered ``unreadable``, with no checkout and
 denial row, when the file is there but cannot be read positively, and whether the checkout
 ``pod up`` would boot has its venv and SPA dist built; each ``pod ls --json`` row names
 its service unit and home as ``pod status --json`` does.
+
+Level 49 adds ``--expect-checkout PATH`` on ``pod down``: the pod is stopped and its home
+reclaimed only when its env file pins that checkout, read fail-closed under the pod's
+lock, so the check, the stop and the reclaim are one step; any other pin, none, or one
+that cannot be read refuses with a denial row and stops nothing.
 """
 
-APP_SDK_LEVEL = 48
+APP_SDK_LEVEL = 49
