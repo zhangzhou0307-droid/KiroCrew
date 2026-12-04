@@ -166,11 +166,16 @@ def _payload_is_glued(text: str) -> bool:
     ``eval``, nested ones included) has a separator glued before an assignment. The spaced
     twin spaces only active separators, so such a payload needs the naive twin.
 
-    The frames come from the shared iterative walk :func:`shell_normalizer._shell_payload_walk`
-    (the one :func:`argv_rules._commands` uses), so every nested payload is yielded in a
-    single pass. The earlier reader re-tokenized each payload and re-expanded every shrinking
-    ``eval`` suffix, which is quadratic: a ~20 KB nested ``eval`` chain cost ~33 s, past the
-    loop-stall watchdog, when its only glued separator was quoted so the spaced twin matched.
+    Only the SHELL-CARRIER frames are judged -- ``sh``/``bash -c``, ``-lc``, ``eval`` and the
+    carriers nested inside them -- from :func:`shell_normalizer._glued_carrier_sources`, the
+    carrier-closure the single :func:`shell_normalizer._shell_payload_walk` pass tags. A
+    ``$( )`` / backtick / ``<( )`` substitution body is excluded: a separator glued before an
+    assignment there runs in a subshell and cannot rebind the parent, so padding it into a
+    naive twin would over-refuse a benign parent (``ACTION=chat; echo "$(true;ACTION=token)";
+    kirocrew $ACTION``). That matches the earlier ``_nested_shell_payloads`` traversal, which
+    also only crossed carriers. The single pass avoids re-tokenizing each shrinking ``eval``
+    suffix, which was quadratic: a ~20 KB nested ``eval`` chain cost ~33 s, past the loop-stall
+    watchdog, when its only glued separator was quoted so the spaced twin matched.
 
     The walk runs on the LOWERCASED text, the same key the gate's self-protection floor
     already walked and cached under (``deny_gate`` reads the floor on ``tool_name.lower()``),
@@ -178,9 +183,8 @@ def _payload_is_glued(text: str) -> bool:
     A glued separator before an assignment is case-blind (``_has_glued_assignment`` accepts
     either letter case), so lowering the text does not change the answer."""
     reader = _resolver()("shell_normalizer")
-    lowered = text.lower()
-    for source, _tokens in reader._shell_payload_walk(lowered):
-        if source != lowered and _has_glued_assignment(source):
+    for source in reader._glued_carrier_sources(text.lower()):
+        if _has_glued_assignment(source):
             return True
     return False
 

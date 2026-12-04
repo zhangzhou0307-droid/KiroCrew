@@ -1441,26 +1441,57 @@ def _shell_payload_walk(
 ) -> "list[tuple[str, list[str]]]":
     """:func:`_shell_payload_walk_uncached`, once per text inside one ``sharing_views``
     call; each caller gets fresh lists, so one that edits its argv cannot reach the next."""
+    frames, _carriers = _shell_payload_walk_cached(
+        text_lower, literal_single_quotes=literal_single_quotes
+    )
+    return frames
+
+
+def _glued_carrier_sources(
+    text_lower: str, *, literal_single_quotes: bool = True
+) -> "frozenset[str]":
+    """Every nested SHELL-CARRIER payload (``sh``/``bash -c``, ``-lc``, ``eval`` and the
+    carriers nested inside them) in *text_lower*, excluding ``$( )`` / backtick / ``<( )``
+    substitution bodies -- the frame kind the single :func:`_shell_payload_walk` pass tags.
+    A glued separator before an assignment inside a substitution runs in a subshell and
+    cannot rebind the parent, so the glued-separator scan judges only these frames."""
+    _frames, carriers = _shell_payload_walk_cached(
+        text_lower, literal_single_quotes=literal_single_quotes
+    )
+    return carriers
+
+
+def _shell_payload_walk_cached(
+    text_lower: str, *, literal_single_quotes: bool = True
+) -> "tuple[list[tuple[str, list[str]]], frozenset[str]]":
+    """The one walk per text inside a ``sharing_views`` call, memoised; returns fresh
+    frame lists (so a caller editing its argv cannot reach the next) and the shared,
+    immutable carrier-source set."""
     from .shell_commands import _CALL_VIEWS  # circular import: the reader imports this module
 
     memo = _CALL_VIEWS.get()
     if memo is None:
-        return _shell_payload_walk_uncached(text_lower, literal_single_quotes)
+        out, carriers = _shell_payload_walk_uncached(text_lower, literal_single_quotes)
+        return [(source, list(tokens)) for source, tokens in out], carriers
     key = ("payload_walk", text_lower, literal_single_quotes)  # redirect views' keys are str
-    frames = memo.get(key)
-    if frames is None:
+    cached = memo.get(key)
+    if cached is None:
         # The text as the gate call submitted it, when this is that text: only the
         # reset reading of a ``<<`` line reads it (``_keep_submitted_command``).
         submitted = memo.get(_SUBMITTED_KEY) if "<<" in text_lower else None
         cased = submitted if submitted is not None and submitted.lower() == text_lower else None
-        frames = memo[key] = _shell_payload_walk_uncached(text_lower, literal_single_quotes, cased)
-    return [(source, list(tokens)) for source, tokens in frames]
+        cached = memo[key] = _shell_payload_walk_uncached(text_lower, literal_single_quotes, cased)
+    out, carriers = cached
+    return [(source, list(tokens)) for source, tokens in out], carriers
 
 
 def _shell_payload_walk_uncached(
     text_lower: str, literal_single_quotes: bool = True, cased: "str | None" = None
-) -> "list[tuple[str, list[str]]]":
-    """``(source, argv)`` for *text_lower* and every nested shell payload in it.
+) -> "tuple[list[tuple[str, list[str]]], frozenset[str]]":
+    """``((source, argv) frames, carrier-source set)`` for *text_lower* and every nested
+    shell payload in it. The second element is the transitive closure of the shell-carrier
+    payloads (``_nested_shell_payloads`` edges) from the root, which the glued-separator
+    scan judges; see :func:`_glued_carrier_sources`.
 
     ``bash -c "kirocrew token"`` tokenizes to ``['bash', '-c', 'kirocrew token']``
     -- the dangerous command is a single opaque token, so a direct scan cannot
@@ -1486,6 +1517,14 @@ def _shell_payload_walk_uncached(
     seen: dict[tuple[str, bool], tuple[bool, bool, float]] = {}
     appended: set[tuple[str, tuple[str, ...]]] = set()
     cut_rebuilds: dict[tuple[str, str], str] = {}  # each cut pipeline's rebuild, made once
+    # Each frame's CARRIER children only -- the ``sh -c`` / ``bash -lc`` / ``eval``
+    # payloads from ``_nested_shell_payloads``, NOT the ``$( )`` / backtick / ``<( )``
+    # substitution bodies, the xargs rebuild, or the redirect-hidden operand. The
+    # transitive closure of these edges from the root is the set a glued-separator
+    # scan must judge: a separator glued before an assignment inside a substitution
+    # runs in a subshell and cannot rebind the parent, so it must not pull the parent
+    # into a naive-twin read. The closure is read by ``_glued_carrier_sources``.
+    carrier_children: dict[str, set[str]] = {}
     # The third field is whether this frame may perform the ``eval`` argument join.
     # A frame PRODUCED by a join may not, which is what bounds the walk: see
     # ``_nested_shell_payloads``. The fourth is the here-document SECOND reading --
@@ -1543,12 +1582,21 @@ def _shell_payload_walk_uncached(
         # reads folded, and the fold preserves single-quoted and ANSI-C spans, so a
         # continuation that bash keeps literal stays literal in the body too.
         joined_here: set[str] = set()
-        nested = _nested_shell_payloads(tokens, allow_join=allow_join, joined_out=joined_here)
+        carrier_raw = _nested_shell_payloads(tokens, allow_join=allow_join, joined_out=joined_here)
+        # Record this frame's carrier children (decoded to match the frame sources the
+        # walk stores) so ``_glued_carrier_sources`` can close over them. Only the
+        # ``_nested_shell_payloads`` payloads count as carriers, matching the older
+        # ``_payload_is_glued`` traversal exactly; the redirect-hidden operand, xargs
+        # rebuild and substitution bodies below are deliberately excluded.
+        if carrier_raw:
+            carrier_children.setdefault(source, set()).update(
+                _decode_printf_escapes(payload) for payload in carrier_raw
+            )
         # A redirect before the ``-c`` operand hides the script from ``nested``, a chained
         # command an xargs pipeline's words from its rebuild; the reader imports this module.
         from .shell_commands import redirect_hidden_payloads, xargs_cut_rebuilds
 
-        nested = list(nested) + redirect_hidden_payloads(source)
+        nested = list(carrier_raw) + redirect_hidden_payloads(source)
         # Single-quoted text is literal only in the caller's own command line: a
         # nested or decoded payload is read quote-blind.
         literal = literal_single_quotes and source == text_lower  # payloads are shorter
@@ -1572,7 +1620,20 @@ def _shell_payload_walk_uncached(
             seen[payload, reset] = most
             payload_cased = _cased_payload(source_cased, source, payload) if reset else None
             pending.append((payload, len(source), most[0], reset, payload_cased, *most[1:]))
-    return out
+    # The carrier closure from the root, over the recorded carrier edges. Every frame
+    # is walked at least once, so its carrier edges are recorded whatever order the
+    # walk reached it in; the closure is therefore independent of the ``seen`` dedup
+    # and of a frame also being reachable through a substitution. The root itself is
+    # not a carrier payload, so it is excluded.
+    carrier_sources: set[str] = set()
+    frontier = list(carrier_children.get(text_lower, ()))
+    while frontier:
+        child = frontier.pop()
+        if child in carrier_sources:
+            continue
+        carrier_sources.add(child)
+        frontier.extend(carrier_children.get(child, ()))
+    return out, frozenset(carrier_sources)
 
 
 def _is_mint_verb(token: str) -> bool:

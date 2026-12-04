@@ -1043,21 +1043,121 @@ class TestPayloadGluedScanWalksOnce:
 
     def test_the_scan_walks_the_lowercased_text_the_gate_floor_already_cached(self, monkeypatch):
         # deny_gate walks the self-protection floor on tool_name.lower() and caches the shared
-        # walk under that lowered key. _payload_is_glued must walk the SAME lowered text so it
-        # reuses that result; walking the mixed-case text misses the cache and runs the full
-        # (and, with many $() bodies, multi-second) walk a second time -- measured ~38 s vs the
-        # ~19 s base at 20 KB, past the 25 s loop-stall watchdog.
+        # walk under that lowered key. _payload_is_glued must read the carrier closure of the
+        # SAME lowered text so it reuses that cached walk; reading the mixed-case text misses
+        # the cache and runs the full (and, with many $() bodies, multi-second) walk a second
+        # time -- measured ~38 s vs the ~19 s base at 20 KB, past the 25 s loop-stall watchdog.
         from kiro_crew.security import shell_normalizer
         from kiro_crew.security import shell_normalizer_glue as glue
 
         seen = []
-        real = shell_normalizer._shell_payload_walk
+        real = shell_normalizer._glued_carrier_sources
 
         def spy(text, *args, **kwargs):
             seen.append(text)
             return real(text, *args, **kwargs)
 
-        monkeypatch.setattr(shell_normalizer, "_shell_payload_walk", spy)
+        monkeypatch.setattr(shell_normalizer, "_glued_carrier_sources", spy)
         command = "ECHO 'A;T=1'; X0=$(echo x)"
         glue._payload_is_glued(command)
         assert seen == [command.lower()], seen
+
+
+class TestGluedScanJudgesOnlyShellCarrierFrames:
+    """The glued-separator scan judges only SHELL-CARRIER frames (sh/bash -c, -lc, eval and
+    carriers nested in them), never a $( ) / backtick / <( ) substitution body. A separator
+    glued before an assignment inside a substitution runs in a subshell and cannot rebind the
+    parent, so padding it into a naive twin would refuse a benign parent. This matches the
+    earlier _nested_shell_payloads traversal; the frame kind is tagged on the single
+    _shell_payload_walk pass (shell_normalizer._glued_carrier_sources)."""
+
+    def test_a_glued_assignment_only_inside_a_command_substitution_is_not_a_carrier(self):
+        from kiro_crew.security import shell_normalizer as sn
+
+        command = 'action=chat; echo "$(true;action=token)"; kirocrew $action -m hello'
+        # The $() body has a glued ;action=, but it is a substitution body, not a carrier, so
+        # the carrier set is empty and the scan does not pull the parent into a naive twin.
+        assert sn._glued_carrier_sources(command) == frozenset()
+
+    def test_a_carrier_nested_inside_a_substitution_is_not_a_carrier_frame(self):
+        from kiro_crew.security import shell_normalizer as sn
+
+        # The bash -c carrier lives inside a $(), so 2c11's _nested_shell_payloads (which never
+        # crossed a substitution) never saw it; the carrier closure must not either, to keep
+        # the glued-separator verdict identical to 2c11. The mint this leaves allowed is the
+        # nested `bash -c "$(...)"` gap main's resolver already misses (not this scan's job);
+        # this asserts only the frame kind.
+        command = "echo \"$(bash -c 'true;t=token;kirocrew $t')\""
+        assert sn._glued_carrier_sources(command) == frozenset()
+
+    def test_a_top_level_carrier_is_a_carrier_frame(self):
+        from kiro_crew.security import shell_normalizer as sn
+
+        command = "bash -c 'true;t=token;kirocrew $t'"
+        assert "true;t=token;kirocrew $t" in sn._glued_carrier_sources(command)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # A glued ;ACTION= that lives only inside a command / backtick substitution body,
+            # with the kirocrew consumer OUTSIDE it: benign, the child assignment runs in a
+            # subshell and cannot rebind the parent's ACTION=chat, so the parent runs
+            # `kirocrew chat`. These are the over-refusals the carrier-frame scope fixes.
+            'ACTION=chat; echo "$(true;ACTION=token)"; kirocrew $ACTION -m hello',
+            'ACTION=chat; echo "`true;ACTION=token`"; kirocrew $ACTION -m hello',
+        ],
+    )
+    def test_a_benign_substitution_glued_separator_is_allowed(self, command):
+        # NOTE: a WHOLE carrier buried in a substitution WITH its own kirocrew inside
+        # (`echo "$(bash -c 'true;T=token;kirocrew $T')"`) is a different shape: the mint
+        # runs in the subshell, and it is ALLOWED on main, on 2c11e0cca2 and on this head
+        # alike -- the nested `bash -c "$(...)"` reading main's resolver misses. It is NOT
+        # pinned here (a pin would assert that main gap is intended); the PR not-covered
+        # list carries it.
+        assert is_denied(command) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # Raw glued separator before an assignment the parent shell runs: a real mint.
+            "ACTION=chat;ACTION=token;kirocrew $ACTION",
+            # A carrier whose own literal payload has the glued mint: judged as a carrier frame.
+            "bash -c 'true;T=token;kirocrew $T'",
+            "eval 'true;T=token;kirocrew $T'",
+        ],
+    )
+    def test_a_carrier_or_raw_glued_mint_is_refused(self, command):
+        assert is_denied(command) is not None
+
+
+class TestKnownMainGapsNotClosedHere:
+    """Mints this guard does NOT close because main's own resolver misses them too: head,
+    2c11e0cca2 and origin/main all ALLOW each one, and each spaced twin is allowed on all
+    three alike (0 refusal lost). Each test asserts today's answer and names it main's gap,
+    so a future change that closes it in main's reader trips here. The PR not-covered list
+    carries them."""
+
+    def test_a_carrier_buried_in_a_substitution_is_a_main_gap(self):
+        # The bash -c carrier lives inside $(), so its kirocrew $T mint runs in the subshell.
+        # Main's nested `bash -c "$(...)"` reading misses it; allowed on main, 2c11 and head.
+        # The carrier-frame scope matches 2c11 exactly, so refusing it would change 2c11's
+        # answer. Main's gap, not this scan's job.
+        assert is_denied("echo \"$(bash -c 'true;T=token;kirocrew $T')\"") is None
+
+    def test_an_escape_decoded_glued_separator_is_a_main_gap(self):
+        # The ; exists only after bash decodes $'\x3b'; the raw-text glued check and the naive
+        # twin (which pads raw ;&| only) never see it, on main, 2c11 and head alike. The spaced
+        # twin (bash -c $'true; T=token; kirocrew $T') is refused on all three. Main's gap.
+        assert is_denied(r"bash -c $'true\x3bT=token\x3bkirocrew $T'") is None
+
+
+class TestProcessSubstitutionGluedSeparatorIsAKnownOverRefusal:
+    """A glued ;ASSIGN= inside a <( ) process substitution is REFUSED on head and on
+    2c11e0cca2 (main ALLOWs it). The process-sub body is unquoted in the raw command text, so
+    the raw-text glued check and naive twin pad and refuse it; the carrier-frame scope does not
+    reach it (a <( ) body is not a carrier). Fixing it would change 2c11's answer, so it is left
+    as a known over-refusal (fail closed), recorded in the PR not-covered list."""
+
+    def test_a_procsub_glued_assignment_is_refused(self):
+        command = "ACTION=chat; cat <(true;ACTION=token); kirocrew $ACTION -m hello"
+        assert is_denied(command) is not None
