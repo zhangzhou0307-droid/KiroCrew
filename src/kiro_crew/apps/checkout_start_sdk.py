@@ -6,9 +6,11 @@ worktree remove``. A start that runs from that checkout in the gateway itself, s
 in-process route bringing up a preview instance from a worktree, has to see those leases
 and be seen by them: it must not start while a removal holds the checkout, and no removal
 may begin while it runs. The registry is gateway memory
-(:mod:`kiro_crew.gateway_cutover.leases`, held through
-:mod:`kiro_crew.gateway_cutover.start_reservation`), so only code in the gateway's process
-can hold it, and this is the public spelling of that hold.
+(:mod:`kiro_crew.gateway_cutover.leases`), so only code in the gateway's process can hold
+it, and this is the public spelling of that hold. The hold lives here rather than in the
+``gateway_cutover`` package, whose every module Dev Fleet's wheel copy mirrors as an owner
+of its ``live`` facade; it reads the registries through ``leases`` at call time and keeps
+no state of its own.
 
 It is reached by the grant that already reaches the lease route: the app's approved exact
 ``permissions.api`` entry ``=/api/gateway/live-target/removal-lease``, with its owner's
@@ -25,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from typing import AsyncIterator
+from typing import AsyncIterator, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +58,35 @@ def _audit(operation: str, outcome: str, path: str, error: str = "") -> None:
         logger.debug("checkout start reservation audit failed", exc_info=True)
 
 
+@contextlib.contextmanager
+def held_checkout_start(path: str) -> Iterator[bool]:
+    """Gateway-local: hold the checkout at *path* against removal leases while a start runs.
+
+    Yields whether the start may go ahead: ``False`` while a removal lease names *path*,
+    live or inside its grace barrier, and nothing is recorded; otherwise the start is
+    recorded in ``leases._POD_STARTS`` until the block exits, however it exits, and
+    ``cutover.acquire_removal_lease`` refuses a lease on that checkout meanwhile. The
+    check and the record are adjacent with no await between them, so on the loop that
+    serves the lease routes no lease can be taken in between.
+    """
+    from kiro_crew.gateway_cutover import leases
+
+    if leases._lease_names(path):
+        yield False
+        return
+    key = leases._worktree_key(path)
+    starts = leases._POD_STARTS
+    starts[key] = starts.get(key, 0) + 1
+    try:
+        yield True
+    finally:
+        remaining = starts.get(key, 0) - 1
+        if remaining > 0:
+            starts[key] = remaining
+        else:
+            starts.pop(key, None)
+
+
 def _checked_path(path: object) -> str:
     if not isinstance(path, str):
         raise TypeError("checkout_start_reservation takes a checkout path (str)")
@@ -73,7 +104,7 @@ async def checkout_start_reservation(app_name: str, path: str) -> AsyncIterator[
 
     Reached only through ``AppContext.checkout_start_reservation``, which passes its own
     name. The grant is read off the event loop first; then the lease check and the
-    record are one synchronous step (``start_reservation.checkout_start_reservation``), so the
+    record are one synchronous step (:func:`held_checkout_start`), so the
     race protection is the registry's own.
     """
     path = _checked_path(path)
@@ -89,8 +120,6 @@ async def checkout_start_reservation(app_name: str, path: str) -> AsyncIterator[
         _audit(operation, "denied", path, NOT_GRANTED)
         yield False
         return
-    from kiro_crew.gateway_cutover import start_reservation
-
-    with start_reservation.checkout_start_reservation(path) as reserved:
+    with held_checkout_start(path) as reserved:
         _audit(operation, "granted" if reserved else "refused", path)
         yield reserved

@@ -14507,8 +14507,10 @@ an app's spawned backend under a lease; a start that runs from the same checkout
 gateway's own process, such as an in-process route bringing up a preview instance, must not
 begin while a removal holds the checkout, and no removal may begin while it runs. Both sides
 meet in the gateway's memory: `leases._POD_STARTS`, which `cutover.acquire_removal_lease`
-reads, beside `_REMOVAL_LEASES`. `gateway_cutover/start_reservation.checkout_start_reservation(path)`
-is the core spelling of the hold, reading both registries through `leases` at call time: it yields `False` and records nothing while `_lease_names(path)`
+reads, beside `_REMOVAL_LEASES`. `apps/checkout_start_sdk.held_checkout_start(path)` is the
+core spelling of the hold, reading both registries through `leases` at call time (it sits
+outside the `gateway_cutover` package, whose every module Dev Fleet's wheel copy mirrors as
+an owner of its `live` facade): it yields `False` and records nothing while `_lease_names(path)`
 (a lease live or inside its grace barrier) holds, and otherwise records the start under
 `_worktree_key(path)` until the block exits, however it exits, with the check and the
 record one synchronous step and no await between them, on the loop that serves the lease
@@ -14565,8 +14567,7 @@ the target check answered from the fleet's discovery stubs
 Writers: `gateway_cutover/`, `service/gateway_backends.py`, `dashboard/handlers/gateway_cutover.py`,
 `dashboard/route_access.py`, `shared_crew/teammate_access.py`,
 `apps/core_route_grants.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`,
-`gateway_cutover/start_reservation.py`, `apps/checkout_start_sdk.py` and `apps/context.py`
-(`ctx.checkout_start_reservation`),
+`apps/checkout_start_sdk.py` and `apps/context.py` (`ctx.checkout_start_reservation`),
 `apps/builtins/dev_fleet/` (the copy's client of the routes).
 
 ## 53. An app runs the Dynamic Workflows it ships, as itself (seam level 35)

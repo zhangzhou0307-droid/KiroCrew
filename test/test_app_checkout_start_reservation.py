@@ -20,7 +20,7 @@ import pytest
 from kiro_crew.apps import checkout_start_sdk as sdk
 from kiro_crew.apps import core_route_grants
 from kiro_crew.apps.context import AppContext
-from kiro_crew.gateway_cutover import cutover, leases, start_reservation
+from kiro_crew.gateway_cutover import cutover, leases
 
 APP = "fixture-starter"
 
@@ -190,6 +190,6 @@ async def test_a_path_the_lease_route_would_refuse_raises(
 def test_the_registry_reservation_is_one_synchronous_step(tmp_path: Path) -> None:
     """The core owner is a plain context manager: nothing awaits between check and record."""
     checkout = str(tmp_path / "wt")
-    with start_reservation.checkout_start_reservation(checkout) as reserved:
+    with sdk.held_checkout_start(checkout) as reserved:
         assert reserved and leases._POD_STARTS == {leases._worktree_key(checkout): 1}
     assert leases._POD_STARTS == {}
