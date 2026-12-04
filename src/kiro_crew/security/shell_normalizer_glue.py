@@ -104,8 +104,8 @@ def _spaced(text: str) -> str:
     return "".join(out).replace(";  ", "; ").replace("&  ", "& ").replace("|  ", "| ")
 
 
-#: Longest command whose naive spaced twin is read again by the whole gate (about 5 s at
-#: 4,600 characters on the comment-led chain); a longer unproven command is refused.
+#: Longest command whose spaced twins are read again by the whole gate (about 5 s at
+#: 4,600 characters on the comment-led chain); a longer one is judged by ``_cap_could_mint``.
 _NAIVE_TWIN_MAX_CHARS = 4000
 
 
@@ -159,12 +159,13 @@ def _heredoc_stays_data(cmd: "object", text: str) -> bool:
 
 
 def _cap_could_mint(text: str) -> bool:
-    """Whether a command past the naive-twin cap must be refused: true when spacing its
+    """Whether a command past the twin-read cap must be refused: true when spacing its
     separators could let it mint. That is when the text outside its here-document
-    bodies and comments leaves a quote open, (a) a computed assignment of the naive
-    twin is not strictly benign, (b) the de-quoted text names the product, or (c) a
-    command of that outside text puts an expansion in its command word or runs its
-    arguments (a nested shell, ``eval``/``source``/``.``, or a program runner)."""
+    bodies and comments leaves a quote open, the de-quoted text names the product (a
+    body that may run is read too), or a command, a substitution's included, puts an
+    expansion in its command word or runs its arguments (a nested shell,
+    ``eval``/``source``/``.``, or a program runner). A computed value alone does not:
+    to mint it needs one of those."""
     from .argv_floor_self import (
         _SELF_FLOOR_NAME_HINT_RE,
         _SELF_FLOOR_QUOTE_JUNK_RE,
@@ -206,13 +207,7 @@ def _cap_could_mint(text: str) -> bool:
             return True
         if head.replace("\\", "/").rsplit("/", 1)[-1].lower() in runners:
             return True
-    tokens = reader.normalize_shell_command(_naively_spaced(outside))
-    return any(
-        (match := _LOCAL_ASSIGN_RE.match(token)) is not None
-        and _is_computed_value(match.group(2))
-        and not _glued_value_is_benign(tokens, idx)
-        for idx, token in enumerate(tokens)
-    )
+    return False
 
 
 def _naively_spaced(text: str) -> str:

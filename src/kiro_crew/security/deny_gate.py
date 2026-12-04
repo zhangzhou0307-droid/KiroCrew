@@ -1575,8 +1575,8 @@ def audit_injection_dropped(
 
 _NAIVE_TWIN_TOO_LONG = (
     "Blocked by security policy: this command is too long to verify its separators glued "
-    "before an assignment, because its quoting cannot be proven (an unmatched quote, for "
-    "example an apostrophe in a comment or here-document).\n"
+    "before an assignment, and it names the product, runs its arguments or computes a "
+    "value that could.\n"
     "Split the command into shorter commands. "
     "Refusal diagnostic: rule=credential-exfil-kirocrew-token component=glue-naive-twin-cap"
 )
@@ -1611,34 +1611,35 @@ def _judge_with_twins(
 
     if not (glue._wants_glue_frame(tool_name) or glue._wants_glue_frame(tool_name.lower())):
         return None
+    if len(tool_name) > glue._NAIVE_TWIN_MAX_CHARS:
+        # A twin is read by the whole gate again; past this length that read costs
+        # seconds (it outran the 25 s loop-stall watchdog at 19 KB), so no twin is read:
+        # a command whose spacing could change its answer is refused (fails closed) and
+        # any other keeps its as-written answer.
+        if not glue._cap_could_mint(tool_name):
+            return None
+        _rules = _submodule("denied_rules")
+        mint = _rules._SELF_PROTECTION_FLOOR_BY_ID["credential-exfil-kirocrew-token"]
+        # The rule's effective set, as _is_denied_once reads it: an operator who
+        # disabled the mint rule has disabled this refusal too. Never waived.
+        if denied_regexes is None:
+            denied_regexes = _rules.compute_effective_denied(
+                _rules.BUILTIN_DENIED_RULES, (), False, (), ()
+            )
+        if mint not in denied_regexes:
+            return None
+        if held is not None:
+            held.append(("mark", ()))
+        _emit_deny_event(tool_name, mint, tool_name.lower())
+        return _NAIVE_TWIN_TOO_LONG
     spaced = glue._spaced(tool_name)
     twins = [spaced] if spaced != tool_name else []
     if not glue._quote_walk_closes(tool_name):
         # The walk ends inside a quote it cannot close (an apostrophe in a comment or a
         # here-document, say), so its separators are unproven: also read the naive twin.
-        if len(tool_name) <= glue._NAIVE_TWIN_MAX_CHARS:
-            naive = glue._naively_spaced(tool_name)
-            if naive != tool_name and naive not in twins:
-                twins.append(naive)
-        else:
-            # The naive twin is read by the whole gate again; past this length that read
-            # costs seconds, so a command whose spacing could change its answer is refused
-            # instead (fails closed); any other keeps its as-written answer.
-            lowered = tool_name.lower()
-            if glue._cap_could_mint(tool_name):
-                _rules = _submodule("denied_rules")
-                mint = _rules._SELF_PROTECTION_FLOOR_BY_ID["credential-exfil-kirocrew-token"]
-                # The rule's effective set, as _is_denied_once reads it: an operator who
-                # disabled the mint rule has disabled this refusal too. Never waived.
-                if denied_regexes is None:
-                    denied_regexes = _rules.compute_effective_denied(
-                        _rules.BUILTIN_DENIED_RULES, (), False, (), ()
-                    )
-                if mint in denied_regexes:
-                    if held is not None:
-                        held.append(("mark", ()))
-                    _emit_deny_event(tool_name, mint, lowered)
-                    return _NAIVE_TWIN_TOO_LONG
+        naive = glue._naively_spaced(tool_name)
+        if naive != tool_name and naive not in twins:
+            twins.append(naive)
     for twin in twins:
         if glue._every_computed_value_benign(twin):
             continue

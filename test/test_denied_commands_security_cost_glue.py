@@ -102,19 +102,22 @@ class TestGluedAssignmentChainStaysLinear:
             benign = f"T=$(printf hello); kirocrew $T {tail.replace('token', 'hello')}"
             assert is_denied(benign) is None, benign
 
-    def test_a_long_benign_kirocrew_call_with_a_computed_arg_is_allowed(self):
-        # A whole-suffix scan would bind a benign computed value to a mint verb appearing
-        # later on the same line, refusing a long benign ``kirocrew <sub> "$VAR"`` as a mint.
-        # The per-substitution scan judges each computed value by its own substitution, so a
-        # value the command never mints with stays itself: these are allowed however long the
-        # line is.
+    def test_known_over_refusal_a_long_glued_product_call(self):
+        # KNOWN OVER-REFUSAL: past the twin-read cap a glued line that names the product is
+        # refused, since main's mint check reads every argument's value (any word equal to
+        # the verb mints) and no twin is read to resolve ``"$MSG"``. Under the cap the
+        # per-substitution read allows these.
         pad = " ".join(f"w{i}" for i in range(1400))
         rows = [
             f'true;REV=$(date +%s); MSG=$(cat id.txt); kirocrew chat -m "$MSG"; echo {pad}',
             f'true;A=$(cat a.txt); B=$(cat b.txt); kirocrew cron show "$B"; ls {pad}',
         ]
         for cmd in rows:
-            assert is_denied(cmd) is None, cmd
+            assert len(cmd) > 4000
+            verdict = is_denied(cmd)
+            assert verdict is not None and "glue-naive-twin-cap" in verdict, cmd[:80]
+            short = cmd.split("; echo ")[0].split("; ls ")[0]
+            assert is_denied(short) is None, short
 
 
 class TestQuotedStartSuffixStaysLinear:
@@ -217,7 +220,7 @@ class TestNaiveTwinCap:
             k += 1
         return self._comment_chain(k)
 
-    def test_just_over_the_cap_refuses_and_just_under_is_allowed(self):
+    def test_across_the_cap_a_harmless_chain_is_allowed_and_a_mint_refused(self):
         from kiro_crew.security import shell_normalizer_glue as glue
 
         cap = glue._NAIVE_TWIN_MAX_CHARS
@@ -225,8 +228,12 @@ class TestNaiveTwinCap:
         over = self._comment_chain(len(self._chain_of_length(cap).split(";")) + 1)
         assert len(under) <= cap < len(over), (len(under), len(over))
         assert is_denied(under) is None, len(under)
-        verdict = is_denied(over)
-        assert verdict is not None and "glue-naive-twin-cap" in verdict, len(over)
+        # Past the cap no twin is read; a chain with no name, runner or expansion head
+        # cannot mint, so it keeps its as-written answer.
+        assert is_denied(over) is None, len(over)
+        minted = over + "\ntrue;T=$(echo token);kirocrew $T"
+        verdict = is_denied(minted)
+        assert verdict is not None and "glue-naive-twin-cap" in verdict, len(minted)
 
     @pytest.mark.parametrize("extra", [200, 1000])
     def test_the_capped_path_costs_about_the_as_written_read(self, monkeypatch, extra):
@@ -244,6 +251,21 @@ class TestNaiveTwinCap:
         monkeypatch.setattr(glue, "_cap_could_mint", lambda _text: True)
         baseline = _interpreter_work(lambda: is_denied(over))
         assert capped <= 1.1 * baseline, (capped, baseline)
+
+    def test_a_long_glued_chain_costs_at_most_twice_the_as_written_read(self, monkeypatch):
+        from kiro_crew.security import shell_normalizer_glue as glue
+
+        # A lower limit keeps the traced reads short; the chain is past it, as the
+        # 1,450-link chain is past the real one.
+        monkeypatch.setattr(glue, "_NAIVE_TWIN_MAX_CHARS", 1000)
+        chain = "".join(f"A{i}=$(ls ~);" for i in range(200)) + " true;A=1; echo hi"
+        assert len(chain) > glue._NAIVE_TWIN_MAX_CHARS
+        assert is_denied(chain) is None
+        head = _interpreter_work(lambda: is_denied(chain))
+        # Main's reading: no padded frame and no twin read.
+        monkeypatch.setattr(glue, "_wants_glue_frame", lambda _text: False)
+        as_written = _interpreter_work(lambda: is_denied(chain))
+        assert head <= 2 * as_written, (head, as_written)
 
     @pytest.mark.parametrize("links", [66, 88])
     def test_the_cap_skips_an_expensive_twin_read(self, monkeypatch, links):

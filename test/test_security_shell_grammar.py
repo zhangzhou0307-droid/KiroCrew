@@ -509,8 +509,10 @@ class TestEverySubstitutionInTheValueIsScanned:
         # however long the line, and a later command's verb is not bound to this value.
         assert security.is_denied(f"T=$(echo hello); {self.NAME} $T") is None
         pad = " ".join(f"w{i}" for i in range(1400))
-        benign = f'true;A=$(date +%s); M=$(cat f.txt); {self.NAME} chat -m "$M"; echo {pad}'
-        assert security.is_denied(benign) is None, "long benign computed-arg call"
+        benign = f'true;A=$(date +%s); M=$(cat f.txt); {self.NAME} chat -m "$M"; echo w'
+        assert security.is_denied(benign) is None, "benign computed-arg call"
+        # KNOWN OVER-REFUSAL past the twin-read cap (pinned in the cost tests).
+        assert security.is_denied(benign + pad) is not None
 
 
 class TestCaseArmingRequiresCommandPosition:
