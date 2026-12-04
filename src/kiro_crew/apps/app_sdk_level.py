@@ -271,6 +271,11 @@ which only refuses and runs nothing.
 
 Level 47 adds the same ``onStatus`` to the dashboard SDK's ``ChatEmbed``; the backend gains
 nothing at that level.
+
+Level 50 adds ``ctx.checkout_start_reservation``: an in-process start from a checkout
+held against removal leases in the gateway's own lease registry, refused while a lease
+names the checkout and refusing a new lease while it runs, reached by the grant the lease
+route already takes (the approved exact entry ``=/api/gateway/live-target/removal-lease``).
 """
 
-APP_SDK_LEVEL = 47
+APP_SDK_LEVEL = 50

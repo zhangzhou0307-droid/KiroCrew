@@ -169,5 +169,8 @@
  * executable); the dashboard gains nothing at that level.
  *
  * Level 47 adds the same `onStatus` to `ChatEmbed`.
+ *
+ * Level 50 adds the backend's `ctx.checkout_start_reservation`, an in-process start held
+ * against removal leases; the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 47
+export const APP_SDK_LEVEL = 50

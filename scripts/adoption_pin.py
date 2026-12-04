@@ -123,6 +123,7 @@ _CONTEXT_SEAMS = {
     "artifact_library": 39,
     "chat_launch": 40,
     "host_exports": 41,
+    "checkout_start_reservation": 50,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an

@@ -15,6 +15,8 @@ The modules, lowest layer first:
 ``leases``
     The gateway-held removal leases and checkout start reservations a cutover and a
     restart wait behind.
+``start_reservation``
+    A start from a checkout held against those leases while it runs in the gateway.
 ``service``
     Which checkout the running gateway runs from, which unit or agent it runs as,
     the restart backend for this host, and the systemd drop-in a cutover writes.
