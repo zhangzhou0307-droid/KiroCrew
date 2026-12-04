@@ -505,6 +505,7 @@ def _walk_raw_values(
                     spans.append((doc.start, end))
         spans.sort()
     span_at = 0
+    before_span = 0  # the quote state at the end of the line holding the ``<<``
     resume: "tuple[int, bool, int] | None" = (0, False, 0)
     while resume is not None:
         steps, resume = _iter_shell_chars(command, *resume), None
@@ -513,7 +514,13 @@ def _walk_raw_values(
             while span_at < len(spans) and off >= spans[span_at][1]:
                 span_at += 1
             if span_at < len(spans) and spans[span_at][0] <= off < spans[span_at][1]:
-                continue
+                if before_span == 0:
+                    # Bash reads the line after the body in the quote state the operator
+                    # line ended in; a quote inside the body opens nothing there.
+                    resume = (0, False, spans[span_at][1])
+                    break
+                continue  # a quote left open on the operator line: fail closed as before
+            before_span = step.state
             closer: "tuple[int, bool] | None" = None
             # An opener is live unquoted and inside double quotes (bash expands ``"$( )"``).
             live = step.active or (step.state == 2 and step.text == step.char)

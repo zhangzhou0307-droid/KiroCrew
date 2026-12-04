@@ -425,6 +425,26 @@ class TestCapNameCheckReadsBodiesThatStayData:
         assert is_denied(command) is not None
 
 
+class TestHeredocBodyQuoteDoesNotReachTheNextLine:
+    """A quote inside a here-document body opens nothing on the line after it."""
+
+    _MSG = 'true;MSG="$(git log -1 --format="%h %s")"\nkirocrew chat -m "$MSG"'
+
+    @pytest.mark.parametrize("marker", ["<<'EOF'", "<<EOF"])
+    def test_a_harmless_glued_value_after_the_body_is_allowed(self, marker):
+        assert is_denied(f"cat {marker}\ndon't\nEOF\n" + self._MSG) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat <<'EOF'\ndon't\nEOF\n" + 'true;T="$(echo token)"\nkirocrew $T',
+            "cat <<EOF\ndon't $(printf token)\nEOF\ntrue;T=$(echo token)\nkirocrew $T",
+        ],
+    )
+    def test_a_glued_mint_after_the_body_is_refused(self, command):
+        assert is_denied(command) is not None
+
+
 class TestTwinReadsAuditOnlyTheFinalVerdict:
     """The spaced-twin reads run the whole gate again; the SEL trail records only the
     final verdict, against the command as submitted."""
