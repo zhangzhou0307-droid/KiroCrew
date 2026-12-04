@@ -467,6 +467,55 @@ class TestCapRunnerWithLiteralOperands:
         assert is_denied(command) is not None
 
 
+class TestABenignComputedValueDoesNotHideALiteralMint:
+    """The spaced-twin read is skipped only when every assignment the spacing exposes is a
+    benign computed value; a glued literal assignment (``U=token``) always forces the read."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "true;U=token;T=$(date); kirocrew $U",
+            "true;T=$(date);U=token; kirocrew $U",
+            "cd /w;U=token;D=$(pwd); kirocrew $U",
+            "true&&U=token;T=$(date); kirocrew $U",
+            "true|U=token;T=$(date); kirocrew $U",
+            "true;export U=token;T=$(date); kirocrew $U",
+            "true;declare U=token;T=$(date); kirocrew $U",
+            "bash -c 'true;U=token;T=$(date); kirocrew $U'",
+        ],
+    )
+    def test_a_glued_literal_mint_beside_a_benign_value_is_refused(self, command):
+        assert is_denied(command) is not None
+
+    def test_a_benign_computed_chat_call_is_still_allowed(self):
+        # Every assignment is a benign computed value, so the twin read is skipped.
+        assert is_denied('cd x;MSG=hello;T=$(date); kirocrew chat -m "$MSG"') is None
+
+
+class TestCapNameGlobSpelling:
+    """Past the cap a glob, brace or expansion in a command word can spell the product name
+    the literal name check misses, so it is refused; a glob in an argument is untouched."""
+
+    _ECHO = "echo step; " * 420
+
+    @pytest.mark.parametrize(
+        "head",
+        ["/usr/local/bin/kir?crew", "kiro*", "/usr/local/bin/k[i]rocrew", "{kiro,}crew"],
+    )
+    def test_a_glob_spelled_product_name_past_the_cap_is_refused(self, head):
+        command = "true;U=token; " + self._ECHO + head + " $U"
+        assert len(command) > 4000
+        assert is_denied(command) is not None
+
+    @pytest.mark.parametrize(
+        "command", ["true;V=1; {echo} ls *.py", "true;V=1; {echo} rm -f build/*"]
+    )
+    def test_a_glob_in_an_argument_past_the_cap_is_allowed(self, command):
+        command = command.replace("{echo}", self._ECHO)
+        assert len(command) > 4000
+        assert is_denied(command) is None
+
+
 class TestCapRunnerReadingStdin:
     """Past the cap, a shell or Python that reads its script from stdin runs the piped
     body, so a mint there is refused and a harmless body keeps its answer."""

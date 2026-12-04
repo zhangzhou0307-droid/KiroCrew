@@ -205,10 +205,22 @@ def _cap_could_mint(text: str) -> bool:
             _SELF_FLOOR_NAME_HINT_RE.search(_SELF_FLOOR_QUOTE_JUNK_RE.sub("", joined)) is not None
         )
 
-    # Cheapest first: (b) is one regex, (c) one read, (a) a full tokenization.
+    # Cheapest first: (b) is one regex, (c) one read.
     if names_product(outside):
         return True
     commands = read_commands(text, heredocs=True)
+    from .argv_floor_self import _SELF_FLOOR_MACHINERY_RE
+
+    for cmd in commands:
+        words = [w.raw for w in cmd.argv]
+        head_idx = 0
+        while head_idx < len(words) and _SHELL_ASSIGN_RE.match(words[head_idx]):
+            head_idx += 1
+        if head_idx < len(words) and _SELF_FLOOR_MACHINERY_RE.search(words[head_idx].lower()):
+            # A glob, brace or expansion in the command word can spell the product name the
+            # literal name check (b) misses (``kir?crew``, ``{kiro,}crew``); refuse past the
+            # cap, where no twin is read. An argument glob (``ls *.py``) is untouched.
+            return True
     for cmd in commands:
         if cmd.heredocs and not _heredoc_stays_data(cmd, text):
             if any(names_product(text[d.start : d.end]) for d in cmd.heredocs):
@@ -282,17 +294,23 @@ def _naively_spaced(text: str) -> str:
 
 
 def _every_computed_value_benign(text: str) -> bool:
-    """True when every computed assignment in *text* is BENIGN (and there is at least one)."""
+    """True when the twin *text* need not be read: it has at least one assignment, every
+    computed assignment is BENIGN, and no assignment binds a plain literal (``U=token``),
+    which the spacing newly exposes and the spaced twin would otherwise refuse."""
     from .shell_normalizer import normalize_shell_command
 
     tokens = normalize_shell_command(text)
     seen = False
     for idx, token in enumerate(tokens):
         match = _LOCAL_ASSIGN_RE.match(token)
-        if match and _is_computed_value(match.group(2)):
-            seen = True
+        if match is None:
+            continue
+        seen = True
+        if _is_computed_value(match.group(2)):
             if not _glued_value_is_benign(tokens, idx):
                 return False
+        elif match.group(2) != "":
+            return False  # a literal value: the spaced twin may bind a mint, so read it
     return seen
 
 
