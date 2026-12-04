@@ -10,6 +10,9 @@ import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import NoticeCard from './NoticeCard'
 import { projectHookCommands, type ProjectHooksMeta } from './projectHooksNoticeMatch'
 
+/** How often a blocked card asks the gateway again whether the file reads now. */
+const BLOCKED_RECHECK_MS = 15_000
+
 /** One plain sentence per refusal of `PUT /api/project-hooks/consent`, by its code. */
 function refusalSentence(err: unknown): string {
   switch (apiErrorCode(err)) {
@@ -46,6 +49,15 @@ export default memo(function ProjectHooksNotice({
   const startedOn = meta.project_hooks !== 'off'
   const commands = projectHookCommands(meta)
   const savedText = typeof meta.project_hooks_saved_text === 'string' ? meta.project_hooks_saved_text : ''
+  const onText = typeof meta.project_hooks_on_text === 'string' ? meta.project_hooks_on_text : ''
+  const blockedText =
+    meta.project_hooks === 'blocked'
+      ? String(message.content)
+      : typeof meta.project_hooks_blocked_text === 'string'
+        ? meta.project_hooks_blocked_text
+        : ''
+  // Blocked: on, but a hook file could not be read. Only Turn off, which unblocks.
+  const [blocked, setBlocked] = useState(meta.project_hooks === 'blocked')
   // Whether the hooks are on now. Starts from the row, then follows the gateway's
   // own answer (read when the card opens and after each save), so a reloaded row
   // never shows the state it was written in; the opposite link always undoes it.
@@ -66,7 +78,8 @@ export default memo(function ProjectHooksNotice({
     try {
       const now = await api.getProjectHooksConsent(folder)
       if (mine !== seq.current) return
-      setIsOn(now.enabled === true)
+      setIsOn(now.enabled === true || now.blocked === true)
+      setBlocked(now.blocked === true)
       setReadError(null)
     } catch (err) {
       if (mine !== seq.current) return
@@ -77,6 +90,22 @@ export default memo(function ProjectHooksNotice({
   useEffect(() => {
     void readBack()
   }, [readBack])
+  // Blocked clears itself once the file reads again: while blocked the card asks
+  // again on an interval and when the tab comes back, so no click is needed.
+  useEffect(() => {
+    if (!blocked) return
+    const again = () => {
+      if (document.visibilityState === 'visible') void readBack()
+    }
+    const timer = window.setInterval(again, BLOCKED_RECHECK_MS)
+    window.addEventListener('focus', again)
+    document.addEventListener('visibilitychange', again)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', again)
+      document.removeEventListener('visibilitychange', again)
+    }
+  }, [blocked, readBack])
   const onClick = async () => {
     seq.current += 1
     setState('saving')
@@ -97,31 +126,65 @@ export default memo(function ProjectHooksNotice({
       setState('failed')
     }
   }
+  const blockedMessage = blockedText.replace(/^\u2139\s*/, '')
+  const toggle = (
+    <button
+      type="button"
+      data-testid="project-hooks-notice-toggle"
+      disabled={state === 'saving'}
+      className="whitespace-nowrap underline underline-offset-2 hover:text-text focus-visible:text-text"
+      onClick={onClick}
+    >
+      {i18nT(enable ? 'pages.webhooksPage.turn_on' : 'pages.webhooksPage.turn_off')}
+    </button>
+  )
+  const saved = state === 'saved' && (
+    <span data-testid="project-hooks-notice-saved" role="status" className="text-muted">
+      {i18nT('pages.overview.agentCfgTab.saved')}
+    </span>
+  )
   return (
     <>
-      <NoticeCard
-        // The card says the state it is in now: the gateway's own text for the
-        // other state once a save flipped it, its original text otherwise.
-        content={isOn !== startedOn && savedText ? savedText : message.content}
-        action={
-          <span className="flex items-center gap-2">
-            <button
-              type="button"
-              data-testid="project-hooks-notice-toggle"
-              disabled={state === 'saving'}
-              className="whitespace-nowrap underline underline-offset-2 hover:text-text focus-visible:text-text"
-              onClick={onClick}
-            >
-              {i18nT(enable ? 'pages.webhooksPage.turn_on' : 'pages.webhooksPage.turn_off')}
-            </button>
-            {state === 'saved' && (
-              <span data-testid="project-hooks-notice-saved" role="status" className="text-muted">
-                {i18nT('pages.overview.agentCfgTab.saved')}
-              </span>
-            )}
-          </span>
-        }
-      />
+      {blocked && blockedText ? (
+        // A hook file could not be read, so the folder's tool calls are refused: an
+        // error, with Turn off (the one way out) and the agent hand-off.
+        <ErrorNotice
+          // The notice draws its own alert icon, so the row's info glyph is dropped.
+          message={blockedMessage}
+          // The hand-off names the folder, which the row's relative path does not,
+          // so the agent can say how to make the file readable.
+          report={{
+            id: `project-hooks-blocked-${folder}`,
+            at: 0,
+            source: 'system',
+            message: blockedMessage,
+            route: window.location.pathname,
+            detail: folder,
+          }}
+          askAgent={askAgent}
+          actions={toggle}
+          testId="project-hooks-notice-blocked"
+        />
+      ) : (
+        <NoticeCard
+          // The card says the state it is in now: the gateway's own text for the
+          // other state once a save flipped it, its original text otherwise.
+          content={
+            // A blocked row whose files read again: its text for the hooks running.
+            meta.project_hooks === 'blocked' && isOn && onText
+              ? onText
+              : isOn !== startedOn && savedText
+                ? savedText
+                : message.content
+          }
+          action={
+            <span className="flex items-center gap-2">
+              {toggle}
+              {saved}
+            </span>
+          }
+        />
+      )}
       {commands.length > 0 && (
         <details className="mt-1 text-[12px] text-muted" data-testid="project-hooks-notice-commands">
           <summary className="cursor-pointer underline underline-offset-2 hover:text-text">
