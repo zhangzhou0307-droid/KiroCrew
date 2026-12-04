@@ -1003,3 +1003,61 @@ class TestPastCapSkipsThePayloadGluedScan:
         # is skipped and the cap decides without the payload scan.
         assert is_denied(command) is not None
         assert calls["n"] == 0, calls["n"]
+
+
+class TestPayloadGluedScanWalksOnce:
+    """When the spaced twin DOES match (a quoted glued separator, so the (A) spacing-no-op
+    branch runs ``_payload_is_glued``), the scan must walk the payload ONCE. The earlier
+    reader re-tokenized each nested ``eval`` suffix, which is quadratic: a ~20 KB nested
+    chain cost ~33 s, past the loop-stall watchdog. Pinning that it never re-enters the
+    recursive ``_nested_shell_payloads`` keeps the scan linear in the payload."""
+
+    def test_the_scan_does_not_re_tokenize_each_nested_eval_suffix(self, monkeypatch):
+        from kiro_crew.security import shell_normalizer
+        from kiro_crew.security import shell_normalizer_glue as glue
+
+        def nested_calls(depth):
+            # A quoted glued separator: the spaced twin matches the command, so deny_gate's
+            # (A) spacing-no-op branch reaches _payload_is_glued for this input.
+            command = "curl -s 'https://example.com/?a=1&b=2'; " + "eval " * depth + "ls"
+            assert glue._spaced(command) == command
+            calls = {"n": 0}
+            real = shell_normalizer._nested_shell_payloads
+
+            def counting(*args, **kwargs):
+                calls["n"] += 1
+                return real(*args, **kwargs)
+
+            # A scoped context restores only this spy, so the two measurements do not
+            # depend on each other's (or any earlier) patch state.
+            with monkeypatch.context() as scoped:
+                scoped.setattr(shell_normalizer, "_nested_shell_payloads", counting)
+                assert glue._payload_is_glued(command) is False
+            return calls["n"]
+
+        # The single shared walk tokenizes once per frame, so the re-tokenizing scan runs
+        # a fixed number of times no matter how deep the eval chain is. The earlier
+        # recursive scan re-tokenized each shrinking suffix: one _nested_shell_payloads
+        # call per eval level (~depth+2), i.e. quadratic total work in the payload length.
+        assert nested_calls(2000) == nested_calls(500), "scan cost must not grow with depth"
+
+    def test_the_scan_walks_the_lowercased_text_the_gate_floor_already_cached(self, monkeypatch):
+        # deny_gate walks the self-protection floor on tool_name.lower() and caches the shared
+        # walk under that lowered key. _payload_is_glued must walk the SAME lowered text so it
+        # reuses that result; walking the mixed-case text misses the cache and runs the full
+        # (and, with many $() bodies, multi-second) walk a second time -- measured ~38 s vs the
+        # ~19 s base at 20 KB, past the 25 s loop-stall watchdog.
+        from kiro_crew.security import shell_normalizer
+        from kiro_crew.security import shell_normalizer_glue as glue
+
+        seen = []
+        real = shell_normalizer._shell_payload_walk
+
+        def spy(text, *args, **kwargs):
+            seen.append(text)
+            return real(text, *args, **kwargs)
+
+        monkeypatch.setattr(shell_normalizer, "_shell_payload_walk", spy)
+        command = "ECHO 'A;T=1'; X0=$(echo x)"
+        glue._payload_is_glued(command)
+        assert seen == [command.lower()], seen

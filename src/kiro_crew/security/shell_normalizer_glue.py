@@ -164,18 +164,24 @@ def _cap_could_mint(text: str) -> bool:
 def _payload_is_glued(text: str) -> bool:
     """Whether a literal shell payload carried in *text* (``sh -c``, ``bash -lc``,
     ``eval``, nested ones included) has a separator glued before an assignment. The spaced
-    twin spaces only active separators, so such a payload needs the naive twin."""
+    twin spaces only active separators, so such a payload needs the naive twin.
+
+    The frames come from the shared iterative walk :func:`shell_normalizer._shell_payload_walk`
+    (the one :func:`argv_rules._commands` uses), so every nested payload is yielded in a
+    single pass. The earlier reader re-tokenized each payload and re-expanded every shrinking
+    ``eval`` suffix, which is quadratic: a ~20 KB nested ``eval`` chain cost ~33 s, past the
+    loop-stall watchdog, when its only glued separator was quoted so the spaced twin matched.
+
+    The walk runs on the LOWERCASED text, the same key the gate's self-protection floor
+    already walked and cached under (``deny_gate`` reads the floor on ``tool_name.lower()``),
+    so this reuses that result instead of forcing a second full walk under a mixed-case key.
+    A glued separator before an assignment is case-blind (``_has_glued_assignment`` accepts
+    either letter case), so lowering the text does not change the answer."""
     reader = _resolver()("shell_normalizer")
-    pending, seen = [text], set()
-    while pending:
-        current = pending.pop()
-        for payload in reader._nested_shell_payloads(reader._shell_tokens(current)):
-            if payload in seen:
-                continue
-            seen.add(payload)
-            if _has_glued_assignment(payload):
-                return True
-            pending.append(payload)
+    lowered = text.lower()
+    for source, _tokens in reader._shell_payload_walk(lowered):
+        if source != lowered and _has_glued_assignment(source):
+            return True
     return False
 
 
