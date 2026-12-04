@@ -1612,12 +1612,15 @@ def _judge_with_twins(
     if not (glue._wants_glue_frame(tool_name) or glue._wants_glue_frame(tool_name.lower())):
         return None
     spaced = glue._spaced(tool_name)
-    needs_naive = not glue._quote_walk_closes(tool_name) or glue._payload_is_glued(tool_name)
-    if spaced == tool_name and not needs_naive:
-        # Spacing would change nothing (no active glued separator to pad, no unproven
-        # quote or glued payload), so the command already has its as-written verdict. The
-        # length cap below must not refuse it: there is no twin whose read it replaces.
-        return None
+    if spaced == tool_name:
+        # Spacing would change nothing (no active glued separator to pad). Unless the
+        # quote walk cannot close or a glued payload hides a separator, the command
+        # already has its as-written verdict and no twin replaces it, even past the cap.
+        # ``_payload_is_glued`` is computed only here and in the sub-cap twin build below,
+        # never for a past-cap command with an active glued separator, so a long nested
+        # ``eval`` chain cannot stall the gate before the length cap decides it.
+        if glue._quote_walk_closes(tool_name) and not glue._payload_is_glued(tool_name):
+            return None
     if len(tool_name) > glue._NAIVE_TWIN_MAX_CHARS:
         # A twin is read by the whole gate again; past this length that read costs
         # seconds (it outran the 25 s loop-stall watchdog at 19 KB), so no twin is read:
@@ -1639,6 +1642,7 @@ def _judge_with_twins(
             held.append(("mark", ()))
         _emit_deny_event(tool_name, mint, tool_name.lower())
         return _NAIVE_TWIN_TOO_LONG
+    needs_naive = not glue._quote_walk_closes(tool_name) or glue._payload_is_glued(tool_name)
     twins = [spaced] if spaced != tool_name else []
     if needs_naive:
         # The walk ends inside a quote it cannot close (an apostrophe in a comment or a

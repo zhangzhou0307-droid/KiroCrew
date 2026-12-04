@@ -979,3 +979,27 @@ class TestCapSelfFloorWalk:
         command = self._cap(cmd)
         assert len(command) > 1000
         assert is_denied(command) is not None, cmd
+
+
+class TestPastCapSkipsThePayloadGluedScan:
+    """Past the cap a command with an ACTIVE glued separator must not call the quadratic
+    _payload_is_glued scan: no twin is read there, so _cap_could_mint decides, and a long
+    nested eval chain cannot stall the gate before the cap."""
+
+    def test_a_glued_eval_chain_past_the_cap_does_not_call_payload_is_glued(self, monkeypatch):
+        from kiro_crew.security import shell_normalizer_glue as glue
+
+        calls = {"n": 0}
+        real = glue._payload_is_glued
+
+        def counting(text):
+            calls["n"] += 1
+            return real(text)
+
+        monkeypatch.setattr(glue, "_payload_is_glued", counting)
+        command = "true;T=1; " + "eval " * 2000 + "ls"
+        assert len(command) > glue._NAIVE_TWIN_MAX_CHARS
+        # The active ``;T=`` makes the spaced twin differ, so the (A) spacing-no-op branch
+        # is skipped and the cap decides without the payload scan.
+        assert is_denied(command) is not None
+        assert calls["n"] == 0, calls["n"]
