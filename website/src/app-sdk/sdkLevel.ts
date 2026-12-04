@@ -169,5 +169,8 @@
  * executable); the dashboard gains nothing at that level.
  *
  * Level 47 adds the same `onStatus` to `ChatEmbed`.
+ *
+ * Level 48 adds the checkout pin and build state to `pod status --json` and the service
+ * unit and home to each `pod ls --json` row; the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 47
+export const APP_SDK_LEVEL = 48
