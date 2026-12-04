@@ -332,11 +332,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const readAtRef = useRef(0)
   /** A tile has arrived and can be drawn, read before the last store change or not. */
   const tileCached = useCallback((kindKey: string, t: Tile) => cacheRef.current.has(`${kindKey}|${t.key}`), [])
-  /** A tile read failed: its notice shows only while a tile in view is missing. */
-  const settleTileNotice = useCallback(() => {
-    const visible = neededTiles(viewRef.current, sizeRef.current, kindsRef.current, boundsRef.current, totalRef.current, true)
-    if (visible.tiles.every(t => tileCached(visible.kindKey, t))) setLiveError(e => (e?.tiles ? null : e))
-  }, [tileCached])
 
   // ---- drawing -------------------------------------------------------------
 
@@ -668,6 +663,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
    */
   const fetchGen = useRef(0)
   const inflight = useRef(new Set<string>())
+  /** Tiles whose latest read failed, each with its notice; a tile leaves when a read of it lands. */
+  const failedTiles = useRef(new Map<string, NonNullable<typeof liveError>>())
+  /** The tile notice shows while a failed tile is in view, old dots drawn or not. */
+  const settleTileNotice = useCallback((newFailure?: string) => {
+    const visible = neededTiles(viewRef.current, sizeRef.current, kindsRef.current, boundsRef.current, totalRef.current, true)
+    const keys = visible.tiles.map(t => `${visible.kindKey}|${t.key}`)
+    const showNew = newFailure !== undefined && keys.includes(newFailure)
+    const key = showNew ? newFailure : keys.find(k => failedTiles.current.has(k))
+    const notice = key ? failedTiles.current.get(key) : null
+    setLiveError(e => e && !e.tiles && !showNew ? e : notice ?? null)
+  }, [])
   const passRef = useRef<{ running: boolean; again: boolean }>({ running: false, again: false })
   const swapFrame = useRef<number | null>(null)
   const swappedAt = useRef(0)
@@ -738,8 +744,15 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
           cursor = page.cursor
         } while (cursor)
         cacheRef.current.add(key, rows, epoch)
+        if (cacheRef.current.fresh(key)) failedTiles.current.delete(key)
         settleTileNotice()
         swapIn()
+      } catch (error) {
+        if (gen === fetchGen.current && !cacheRef.current.fresh(key)) {
+          failedTiles.current.set(key, { error, retry: fetchVisible, tiles: true })
+          settleTileNotice(key)
+        }
+        throw error
       } finally {
         inflight.current.delete(key)
       }
@@ -748,18 +761,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // A pass thrown away (a new build, another filter) sends none of the pages still queued.
       for (let tile = queue.shift(); tile && gen === fetchGen.current; tile = queue.shift()) await readTile(tile)
     })
-    void Promise.all(lanes).catch(error => {
-      // The store is read whole: a failed tile off screen says nothing until it comes into view.
-      const visible = neededTiles(viewRef.current, sizeRef.current, kindsRef.current, boundsRef.current, totalRef.current, true)
-      const missing = visible.tiles.some(t => !tileCached(visible.kindKey, t))
-      if (gen === fetchGen.current && missing) setLiveError({ error, retry: fetchVisible, tiles: true })
-    }).finally(() => {
+    // readTile reported the failure; release the pass so Retry need not wait for other lanes.
+    void Promise.all(lanes).catch(() => {}).finally(() => {
       pass.running = false
       if (gen === fetchGen.current) { pruneTiles(); if (!pass.again) setFirstRead(false) }
       // A tab that unmounted (its canvas destroyed) starts no new pass.
       if (pass.again) { pass.again = false; if (cosmosRef.current) liveFns.current.fetchVisible() }
     })
-  }, [pruneTiles, settleTileNotice, store, swapIn, tileCached])
+  }, [pruneTiles, settleTileNotice, store, swapIn])
 
   /**
    * Every view change, at most once a frame: move the camera, swap clusters and
@@ -866,6 +875,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     fetchGen.current++; clearSelection()
     // A new build moves every mark: the old picture stays until its tiles are in.
     holdPicture()
+    failedTiles.current.clear()
     cacheRef.current.clear()
     void refetch().then(r => {
       // A failed read runs no overview effect, so none would clear the flag.
@@ -978,6 +988,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         fetchGen.current++
         if (was !== overview?.layout) clearSelection()
         holdPicture()
+        failedTiles.current.clear()
         cacheRef.current.clear()
         if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
       }
@@ -1373,7 +1384,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   }, [])
   /** Read everything again: the overview, the nodes in view and the search. */
   const reload = () => {
-    setLiveError(null)
+    setLiveError(e => e?.tiles ? e : null)
     fetchGen.current++; clearSelection()
     // The user asked: the server reconciles first, and the nodes are read again
     // whatever revision comes back.
@@ -1410,7 +1421,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       actions={<button type="button" disabled={isFetching} onClick={() => { void refetch() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />}
     {liveError && <ErrorNotice askAgent testId="memory-graph-read-error" className="mb-3 w-full" messagePlacement="below"
       title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(liveError.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
-      actions={<button type="button" onClick={() => { const { retry } = liveError; setLiveError(null); retry() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />}
+      actions={<button type="button" onClick={() => { if (!liveError.tiles) setLiveError(null); liveError.retry() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />}
     <div ref={wrapRef} className="relative">
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- role="application" is the graph's own keyboard surface (arrows move between memories, Enter opens one), like CanvasEditor's */}
       <div ref={canvasRef} tabIndex={0} role="application" aria-roledescription={i18nT('pages.overview.memoryGraphTab.memory_graph')}
