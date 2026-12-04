@@ -1,4 +1,4 @@
-+581
++577
 A control operator glued before an assignment (true;T=token; kirocrew $T) hid the
 assignment from the credential-mint resolver, because shlex keeps it in one token
 that does not begin with an assignment, so the glued line was allowed while its
@@ -12,4 +12,3 @@ the here-document bodies and comments, the product name, a glob/brace/expansion 
 a command word, a runner given an expansion or reading its script from stdin, or a
 non-benign computed value. The new readers live in the sibling shell_normalizer_glue.py,
 which the deny gate loads lazily, so no server's module-listing budget grows.
-</text>

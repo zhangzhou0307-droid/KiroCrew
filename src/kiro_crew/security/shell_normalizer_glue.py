@@ -15,10 +15,8 @@ from __future__ import annotations
 import re
 
 from .shell_normalizer_walk import (
-    _LOCAL_ASSIGN_RE,
     _SHELL_ASSIGN_RE,
     _fold_line_continuations,
-    _is_computed_value,
     _iter_shell_chars,
     _matching_close_backtick,
     _matching_close_paren,
@@ -33,43 +31,43 @@ def _resolver():
 
 
 #: One literal word of a benign substitution body: no ``$``, backtick, backslash, quote,
-#: glob or ``%``, and no shell operator or redirection character.
-_BENIGN_WORD_RE = re.compile(r"[A-Za-z0-9_./:=@+,-]+")
-#: Verbs that can print or run arbitrary text, so a body naming one is never benign.
-_PRINTING_VERBS = frozenset({"printf", "echo", "print"})
+#: A value's substitution body is benign only when it is EXACTLY one of these whole
+#: commands. Each prints a fixed system value that the command text cannot steer to the
+#: mint verb ``token``: ``date``/``pwd``/``whoami``/``hostname``/``uname``/``nproc``/``id -u``
+#: report the clock, directory, user, host and CPU count; ``git rev-parse`` prints a commit
+#: id or ref. None takes an operand that becomes its output (unlike ``echo``/``date +FMT``/
+#: ``basename``), and a verb alone is not enough: the WHOLE command must match. Any wrapper
+#: (``command``/``timeout``/``env``/``sudo``/``nice``) or any other value is UNKNOWN, and the
+#: caller then reads the twin rather than skipping it.
+_BENIGN_VALUE_COMMANDS = frozenset(
+    {
+        "date",
+        "pwd",
+        "whoami",
+        "hostname",
+        "uname",
+        "nproc",
+        "id -u",
+        "git rev-parse HEAD",
+        "git rev-parse --show-toplevel",
+        "git rev-parse --abbrev-ref HEAD",
+    }
+)
 
 
 def _value_is_benign(value: str) -> bool:
-    """True only for a value that is exactly one ``$(...)`` or backtick substitution whose
-    body is one simple command of literal words, run by a verb that cannot print or run
-    the mint verb (not printf/echo/print, a nested shell, eval/source, env or Python).
+    """True only for a value that is EXACTLY one ``$(...)`` or backtick substitution whose
+    body, with runs of whitespace collapsed, is a whole command in
+    :data:`_BENIGN_VALUE_COMMANDS`.
 
-    Strict on purpose: anything else is UNKNOWN to the caller, which then keeps main's
-    whole-suffix read as a floor."""
+    Strict on purpose: anything else is UNKNOWN to the caller, which then reads the twin."""
     if value.startswith("$(") and value.endswith(")"):
         body = value[2:-1]
     elif len(value) > 1 and value.startswith("`") and value.endswith("`"):
         body = value[1:-1]
     else:
         return False
-    words = body.split()
-    if not words or not all(_BENIGN_WORD_RE.fullmatch(word) for word in words):
-        return False
-    from .shell_normalizer_programs import (  # local: keeps the module's import order
-        _ENV_SPLIT_PROGRAMS,
-        _NESTED_SHELL_PROGRAMS,
-        _NESTED_SHELL_VERBS,
-        _PYTHON_PROGRAM_RE,
-    )
-
-    verb = words[0].rsplit("/", 1)[-1].lower()
-    return not (
-        verb in _PRINTING_VERBS
-        or verb in _NESTED_SHELL_PROGRAMS
-        or verb in _NESTED_SHELL_VERBS
-        or verb in _ENV_SPLIT_PROGRAMS
-        or _PYTHON_PROGRAM_RE.match(verb)
-    )
+    return " ".join(body.split()) in _BENIGN_VALUE_COMMANDS
 
 
 def _dequoted_value_end(text: str, first: int) -> "int | None":
@@ -96,21 +94,6 @@ def _dequoted_value_end(text: str, first: int) -> "int | None":
     return n
 
 
-def _glued_value_is_benign(tokens: "list[str]", idx: int) -> bool:
-    """:func:`_value_is_benign` for the computed assignment at *idx*, its value rejoined
-    from the dequoted tokens and bounded by :func:`_dequoted_value_end`."""
-    match = _LOCAL_ASSIGN_RE.match(tokens[idx])
-    if match is None:
-        return False
-    value = match.group(2)
-    joined = " ".join([value, *tokens[idx + 1 : idx + 1 + 64]])
-    end = _dequoted_value_end(joined, len(value))
-    if end is None:
-        return False
-    bounded = joined[:end].rstrip(";&|")
-    return _value_is_benign(bounded)
-
-
 def _spaced(text: str) -> str:
     """*text* with each ACTIVE ``;``, ``&`` or ``|`` followed by a space: the spaced twin
     of a glued line (``a;T=x`` -> ``a; T=x``)."""
@@ -122,9 +105,12 @@ def _spaced(text: str) -> str:
     return "".join(out).replace(";  ", "; ").replace("&  ", "& ").replace("|  ", "| ")
 
 
-#: Longest command whose spaced twins are read again by the whole gate (about 5 s at
-#: 4,600 characters on the comment-led chain); a longer one is judged by ``_cap_could_mint``.
-_NAIVE_TWIN_MAX_CHARS = 4000
+#: Longest command whose spaced twins are read again by the whole gate. The second read
+#: runs the whole gate, and the worst shape (a glued computed-assignment chain with a
+#: trailing here-document) measured 4.9 s CPU at this length; a longer one is judged by
+#: the quick ``_cap_could_mint`` check instead so the synchronous gate stays under the
+#: 25 s loop-stall watchdog.
+_NAIVE_TWIN_MAX_CHARS = 1000
 
 
 def _quote_walk_closes(text: str) -> bool:
@@ -293,27 +279,6 @@ def _naively_spaced(text: str) -> str:
     return re.sub(r"([;&|])(?=[^\s;&|])", r"\1 ", text)
 
 
-def _every_computed_value_benign(text: str) -> bool:
-    """True when the twin *text* need not be read: it has at least one assignment, every
-    computed assignment is BENIGN, and no assignment binds a plain literal (``U=token``),
-    which the spacing newly exposes and the spaced twin would otherwise refuse."""
-    from .shell_normalizer import normalize_shell_command
-
-    tokens = normalize_shell_command(text)
-    seen = False
-    for idx, token in enumerate(tokens):
-        match = _LOCAL_ASSIGN_RE.match(token)
-        if match is None:
-            continue
-        seen = True
-        if _is_computed_value(match.group(2)):
-            if not _glued_value_is_benign(tokens, idx):
-                return False
-        elif match.group(2) != "":
-            return False  # a literal value: the spaced twin may bind a mint, so read it
-    return seen
-
-
 _RAW_ASSIGN_HEAD_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
 
 
@@ -331,6 +296,29 @@ _RAW_ASSIGN_HEAD_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
 # the SAME strings -- a run is still a run, only read once from its start -- asserted
 # byte-for-byte against the pre-anchor pattern in ``test_security_shell_grammar.py``.
 _GLUED_ASSIGN_PREFILTER = re.compile(r"(?<![;&|])[;&|]+[A-Za-z_][A-Za-z0-9_]*\+?=")
+
+
+def _glued_values_all_benign(command: str) -> bool:
+    """True when *command* has at least one assignment glued to a separator (no space) and
+    every such assignment's value is strictly benign (:func:`_value_is_benign`).
+
+    Only these assignments are judged, because only they are the ones the twin read newly
+    exposes: an assignment after a SPACED separator is already main's own spelling, and
+    main's as-written reading (the first pass) covers it. So a benign glued value lets the
+    twin read be skipped without re-judging the spaced parts."""
+    folded = _fold_line_continuations(command)
+    seen = False
+    for match in _GLUED_ASSIGN_PREFILTER.finditer(folded):
+        seen = True
+        rest = folded[match.end() :]
+        end = _dequoted_value_end(rest, 0)
+        if end is None:
+            return False  # the value's end is unproven: read the twin
+        bounded = rest[:end].rstrip(";&|")
+        if not _value_is_benign(bounded):
+            return False
+    return seen
+
 
 # The separators bash runs in the SAME shell, so a later ``$VAR`` sees the assignment:
 # a ``;``-run, ``&&``, ``||`` and a bare ``&`` (background, but the next command runs in

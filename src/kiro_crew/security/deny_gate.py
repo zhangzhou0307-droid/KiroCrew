@@ -1611,6 +1611,13 @@ def _judge_with_twins(
 
     if not (glue._wants_glue_frame(tool_name) or glue._wants_glue_frame(tool_name.lower())):
         return None
+    spaced = glue._spaced(tool_name)
+    needs_naive = not glue._quote_walk_closes(tool_name) or glue._payload_is_glued(tool_name)
+    if spaced == tool_name and not needs_naive:
+        # Spacing would change nothing (no active glued separator to pad, no unproven
+        # quote or glued payload), so the command already has its as-written verdict. The
+        # length cap below must not refuse it: there is no twin whose read it replaces.
+        return None
     if len(tool_name) > glue._NAIVE_TWIN_MAX_CHARS:
         # A twin is read by the whole gate again; past this length that read costs
         # seconds (it outran the 25 s loop-stall watchdog at 19 KB), so no twin is read:
@@ -1632,18 +1639,19 @@ def _judge_with_twins(
             held.append(("mark", ()))
         _emit_deny_event(tool_name, mint, tool_name.lower())
         return _NAIVE_TWIN_TOO_LONG
-    spaced = glue._spaced(tool_name)
     twins = [spaced] if spaced != tool_name else []
-    if not glue._quote_walk_closes(tool_name) or glue._payload_is_glued(tool_name):
+    if needs_naive:
         # The walk ends inside a quote it cannot close (an apostrophe in a comment or a
         # here-document, say), or a quoted ``-c`` / ``eval`` payload has a glued separator
         # the spaced twin leaves alone: also read the naive twin.
         naive = glue._naively_spaced(tool_name)
         if naive != tool_name and naive not in twins:
             twins.append(naive)
+    if glue._quote_walk_closes(tool_name) and glue._glued_values_all_benign(tool_name):
+        # Every assignment glued to a separator is a benign computed value, so the twin
+        # read would find no mint the as-written pass missed; keep its ALLOW verdict.
+        return None
     for twin in twins:
-        if glue._every_computed_value_benign(twin):
-            continue
         if held is not None:
             held.append(("mark", ()))
         verdict = _is_denied_once(

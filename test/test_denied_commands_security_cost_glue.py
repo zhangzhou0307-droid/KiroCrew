@@ -491,6 +491,29 @@ class TestABenignComputedValueDoesNotHideALiteralMint:
         # Every assignment is a benign computed value, so the twin read is skipped.
         assert is_denied('cd x;MSG=hello;T=$(date); kirocrew chat -m "$MSG"') is None
 
+    def test_only_glued_separator_values_are_judged_for_the_skip(self):
+        # The benign skip looks only at assignments glued to a separator. In the Security
+        # Scope row the glued ``REV=$(git rev-parse HEAD)`` is benign and ``GH_TOKEN=$(gh
+        # auth token)`` follows a SPACED ``;`` (main's own spelling), so the command keeps
+        # main's as-written ALLOW; a glued non-allowlisted value forces the twin and refuses.
+        allowed = (
+            'cd repo;REV=$(git rev-parse HEAD); kirocrew chat -m "$REV"; '
+            "GH_TOKEN=$(gh auth token) gh pr view"
+        )
+        assert is_denied(allowed) is None
+        assert is_denied("cd repo;T=$(gh auth token); kirocrew $T") is not None
+
+    def test_the_cap_does_not_refuse_a_command_spacing_would_not_change(self):
+        # A long command whose glued prefilter matches only inside quoted data, with no
+        # active glued separator, has an identical spaced twin; the length cap must not
+        # refuse it. Here a quoted URL query trips the prefilter but spacing changes nothing.
+        from kiro_crew.security import shell_normalizer_glue as glue
+
+        command = 'kirocrew chat -m "see https://x/?a=1&b=2 ' + "x" * 2000 + '"'
+        assert len(command) > glue._NAIVE_TWIN_MAX_CHARS
+        assert glue._wants_glue_frame(command) and glue._spaced(command) == command
+        assert is_denied(command) is None
+
 
 class TestCapNameGlobSpelling:
     """Past the cap a glob, brace or expansion in a command word can spell the product name
