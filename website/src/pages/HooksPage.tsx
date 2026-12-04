@@ -1,8 +1,11 @@
 import { compareText, fmtList, fmtNumber } from '../i18n/format'
-import { Fragment, useCallback, useState, useMemo, useRef } from 'react'
+import { Fragment, useCallback, useEffect, useState, useMemo, useRef } from 'react'
 import { useQuery, useMutation } from '@tanstack/react-query'
 import { AlertTriangle, Anchor, ChevronDown, Link2, Loader2, Lock, MoreHorizontal, Pencil, Play } from 'lucide-react'
 import { api } from '../api/client'
+import { membersRosterQuery } from '../api/membersQuery'
+import { crewDisplayName } from '../components/AgentSelector'
+import { crewmateForJob } from './ScheduleBotSections'
 import { useProvider } from '../providers'
 import SkillsMultiSelect from '../components/HookSkillsSelect'
 import { Card, CardTitle, PageHeader, StatCard, Btn, SendBtn, Input, Badge, SearchInput, EmptyState } from '../components/ui'
@@ -25,6 +28,53 @@ interface Hook {
   matcher_mode: string; command: string; skills: string[]
   timeout: number; enabled: boolean
   last_run: number; last_status: string; last_error: string; run_count: number
+  /** The bot (its member id) and the folder the hook is limited to; both empty = every chat. */
+  scope_bot?: string; scope_folder?: string
+}
+
+/** A bot a hook can be limited to: a Bots roster row, named the way the Schedule page names it. */
+interface ScopeBot { id: string; name: string }
+
+/** A scope bot as the picker and the Runs in cell name it: "{name} and its tasks",
+ *  so a bot named "Bot" never reads as a yes/no choice. */
+function botScopeLabel(id: string, bots: ScopeBot[]): string {
+  const bot = bots.find(b => b.id === id)
+  return bot ? i18nT('pages.hooksPage.scope_bot_tasks', { name: bot.name }) : i18nT('pages.hooksPage.scope_bot_deleted')
+}
+
+/** Whether *h* names a bot that no longer exists: that half of its scope matches nothing. */
+function botDeleted(h: Pick<Hook, 'scope_bot'>, bots: ScopeBot[]): boolean {
+  return Boolean(h.scope_bot) && !bots.some(b => b.id === h.scope_bot)
+}
+
+/** *text* with a line break allowed after each `/`, so a wrapped folder path breaks
+ *  between its parts rather than inside one. `<wbr>` adds no character. */
+function pathBreaks(text: string) {
+  return text.split('/').map((part, i, all) => (
+    <Fragment key={i}>{part}{i < all.length - 1 && <>/<wbr /></>}</Fragment>
+  ))
+}
+
+/** A hook whose only scope is a deleted bot: it runs nowhere, and its line says what to
+ *  do, so that line wraps instead of being cut. */
+function deletedOnly(h: Pick<Hook, 'scope_bot' | 'scope_folder'>, bots: ScopeBot[]): boolean {
+  return !h.scope_folder && botDeleted(h, bots)
+}
+
+function scoped(h: Pick<Hook, 'scope_bot' | 'scope_folder'>): boolean {
+  return Boolean(h.scope_bot || h.scope_folder)
+}
+
+/** Where a hook runs, in the picker's words: "{name} and its tasks", "Chats working
+ *  in {folder}", or "All chats". A bot and a folder are joined with "or", because a
+ *  call matching either one fires it. */
+function scopeLabel(h: Pick<Hook, 'scope_bot' | 'scope_folder'>, bots: ScopeBot[]): string {
+  // A deleted bot matches nothing, so with a folder the hook still runs there.
+  if (h.scope_folder && botDeleted(h, bots)) return i18nT('pages.hooksPage.scope_folder_chats', { folder: h.scope_folder })
+  const bot = h.scope_bot ? botScopeLabel(h.scope_bot, bots) : ''
+  if (bot && h.scope_folder) return i18nT('pages.hooksPage.scope_either', { bot, folder: h.scope_folder })
+  if (bot) return bot
+  return h.scope_folder ? i18nT('pages.hooksPage.scope_folder_chats', { folder: h.scope_folder }) : i18nT('pages.hooksPage.scope_all_chats')
 }
 
 /** Result payload from POST /api/hooks/:id/test. */
@@ -163,9 +213,18 @@ function timeAgo(ts: number): string {
   return _timeAgo(ts)
 }
 
-function HookForm({ hook, onSave, onCancel }: {
-  hook?: Hook; onSave: (data: Partial<Hook>) => void; onCancel: () => void
+function HookForm({ hook, bots, onSave, onCancel, focusScope }: {
+  hook?: Hook; bots: ScopeBot[]; onSave: (data: Partial<Hook>) => void; onCancel: () => void
+  /** Opened from a row that says to choose another bot or folder: bring the Runs in
+   *  picker into view and focus it. */
+  focusScope?: boolean
 }) {
+  const scopePicker = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!focusScope || !scopePicker.current) return
+    scopePicker.current.scrollIntoView?.({ block: 'center' })
+    scopePicker.current.focus()
+  }, [focusScope])
   const [name, setName] = useState(hook?.name || '')
   const [event, setEvent] = useState(hook?.event || 'UserPromptSubmit')
   const [matcher, setMatcher] = useState(hook?.matcher || '')
@@ -173,6 +232,19 @@ function HookForm({ hook, onSave, onCancel }: {
   const [command, setCommand] = useState(hook?.command || '')
   const [skills, setSkills] = useState<string[]>(hook?.skills || [])
   const [timeout, setTimeout_] = useState(hook?.timeout || 30)
+  const [scopeBot, setScopeBot] = useState(hook?.scope_bot || '')
+  const [scopeFolder, setScopeFolder] = useState(hook?.scope_folder || '')
+  // A stored bot that no longer exists stays selectable under its own id, so an
+  // edit does not quietly widen the hook to every chat.
+  const botOptions = ['', ...bots.map(b => b.id), ...(scopeBot && !bots.some(b => b.id === scopeBot) ? [scopeBot] : [])]
+  // The empty choice names where the hook then runs: every chat, or, with a folder
+  // typed, the chats working in that folder.
+  const folderTyped = scopeFolder.trim()
+  const botLabels = botOptions.map(id => id === ''
+    ? (folderTyped ? i18nT('pages.hooksPage.scope_folder_chats', { folder: folderTyped }) : i18nT('pages.hooksPage.scope_all_chats'))
+    : botScopeLabel(id, bots))
+  const eitherLabel = scopeBot && folderTyped ? scopeLabel({ scope_bot: scopeBot, scope_folder: folderTyped }, bots) : ''
+  const deletedLabel = !folderTyped && botDeleted({ scope_bot: scopeBot }, bots) ? botScopeLabel(scopeBot, bots) : ''
   const isToolHook = event === 'PreToolUse' || event === 'PostToolUse'
   // A lane matcher keys on a tag id inside `added:<id>;`, so a glob copied from the
   // generic `*deploy*` hint matches nothing, or matches leaving the lane as well.
@@ -309,6 +381,32 @@ function HookForm({ hook, onSave, onCancel }: {
             <span>{i18nT('pages.hooksPage.s')}</span>
           </div>
         </div>
+        <div className="flex gap-2 items-center flex-wrap">
+          <span className="text-[13px] text-muted shrink-0">{i18nT('pages.hooksPage.scope_runs_in')}</span>
+          <SimpleSelect
+            ref={scopePicker}
+            options={botOptions}
+            optionLabels={botLabels}
+            value={scopeBot}
+            onChange={setScopeBot}
+            aria-label={i18nT('pages.hooksPage.scope_bot')}
+            // A long folder in the shown value must not push the control past the card.
+            style={{ minWidth: 0, maxWidth: '100%' }}
+            className="max-w-full"
+            truncateLabels
+            // The open list is as wide as its longest row, never narrower than the
+            // trigger and never wider than the room beside it, so "All chats" stays
+            // on one line and a long row is cut like the shown value.
+            contentClassName="w-max min-w-[var(--radix-select-trigger-width)] max-w-[min(var(--radix-select-content-available-width),32rem)]"
+            // With a bot and a folder, the shown value says the hook runs in either.
+            triggerContent={eitherLabel
+              ? <span className="block min-w-0 truncate">{eitherLabel}</span>
+              // A deleted bot's line says what to do, so it wraps instead of being cut.
+              : deletedLabel ? <span className="block min-w-0 whitespace-normal text-left">{deletedLabel}</span> : undefined}
+            title={eitherLabel || deletedLabel || undefined}
+          />
+          <Input className="basis-full sm:basis-auto font-mono" placeholder={i18nT('pages.hooksPage.scope_folder_placeholder')} aria-label={i18nT('pages.hooksPage.scope_folder')} value={scopeFolder} onChange={e => setScopeFolder(e.target.value)} />
+        </div>
         {isLaneGlob && <HookLaneMatcherHelp onInsert={setMatcher} />}
         {isSkillsCapable && (
           <div>
@@ -370,7 +468,7 @@ function HookForm({ hook, onSave, onCancel }: {
         <div className="flex gap-2 items-center">
           {/* The matcher is dropped HERE, for a trigger whose payload cannot be
               filtered, so the value survives a round trip through the picker. */}
-          <SendBtn onClick={() => onSave({ name, event, matcher: dormantMark(event) ? '' : matcher, matcher_mode: matcherMode, command, skills, timeout })}>{i18nT('pages.hooksPage.save')}</SendBtn>
+          <SendBtn onClick={() => onSave({ name, event, matcher: dormantMark(event) ? '' : matcher, matcher_mode: matcherMode, command, skills, timeout, scope_bot: scopeBot, scope_folder: scopeFolder.trim() })}>{i18nT('pages.hooksPage.save')}</SendBtn>
           <Btn onClick={onCancel} className="h-9 px-4 text-sm font-semibold rounded-lg">{i18nT('pages.hooksPage.cancel')}</Btn>
         </div>
       </div>
@@ -380,10 +478,26 @@ function HookForm({ hook, onSave, onCancel }: {
 
 export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   const provider = useProvider()
-  const { data: hooks = [], isLoading: loading, error: hooksErr, refetch: refresh } = useQuery<Hook[]>({
+  const { data: hooksData, isLoading: loading, error: hooksErr, refetch: refresh } = useQuery<{ hooks: Hook[] }>({
     queryKey: ['hooks'],
-    queryFn: () => api.hooks().then((r: { hooks?: Hook[] }) => r.hooks || []),
+    queryFn: () => api.hooks().then((r: { hooks?: Hook[] }) => ({ hooks: r.hooks || [] })),
   })
+  const hooks = useMemo(() => hooksData?.hooks ?? [], [hooksData])
+  // The dashboard's one Bots roster, matched by member id with the Schedule page's rule
+  // (`crewmateForJob`). Read again each time the page opens, so a bot made or deleted on
+  // the Bots page shows here. Until it has loaded, a scoped hook names its bot by id and
+  // no row reads as deleted.
+  const {
+    data: roster, isSuccess: rosterReady, error: rosterErr, errorUpdatedAt: rosterErrAt, refetch: refetchRoster,
+  } = useQuery({ ...membersRosterQuery, refetchOnMount: 'always' })
+  // Closed for this page view; a new failure shows again.
+  const [rosterErrClosed, setRosterErrClosed] = useState(0)
+  // Only a bot with a saved member id can be matched when a hook fires
+  // (`hook_scope`), so a legacy row without one is not offered.
+  const bots = useMemo<ScopeBot[]>(() => (rosterReady && roster
+    ? roster.flatMap(r => (r.has_member_id && crewmateForJob(r.slug, roster) ? [{ id: r.slug, name: crewDisplayName(r) }] : []))
+    : [...new Set(hooks.map(h => h.scope_bot).filter((id): id is string => Boolean(id)))].map(id => ({ id, name: id }))
+  ), [rosterReady, roster, hooks])
   const error = hooksErr ? i18nT('pages.hooksPage.failed_to_load_hooks', { error: hooksErr instanceof Error ? hooksErr.message : String(hooksErr) }) : null
   const { data: providerHooks = {}, error: providerHookErr, refetch: refetchProviderHooks } = useQuery({
     queryKey: ['provider-hooks', provider.id],
@@ -409,6 +523,9 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   })
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
+  // Set when the editor was opened by a row's "choose another bot or folder" line, so
+  // the form lands on its Runs in picker.
+  const [editFocusScope, setEditFocusScope] = useState(false)
   // A HookForm holds unsaved name/command/matcher text while open, and the
   // agent hand-off unmounts this page — so every ErrorNotice below hands off
   // only when no form is open.
@@ -475,7 +592,20 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
     testMut.mutate(id)
   }
 
-  const enabled = hooks.filter(h => h.enabled).length
+  // A hook whose only scope is a deleted bot is stored on but runs nowhere, so it is
+  // not counted as enabled; its row is dimmed like an off hook.
+  /** A deleted bot's line, as the control that does what it says: it opens this hook's
+   *  editor on its Runs in picker. A real button, so a keyboard and a screen reader
+   *  reach it; 44px tall on a phone. */
+  const scopeFix = (h: Hook) => (
+    <button
+      type="button"
+      className="min-h-11 sm:min-h-0 text-left underline decoration-dotted underline-offset-2 hover:decoration-solid cursor-pointer"
+      onClick={() => { setCreating(false); setEditFocusScope(true); setEditing(h.id) }}
+    >{scopeLabel(h, bots)}</button>
+  )
+  const runs = (h: Hook) => h.enabled && !deletedOnly(h, bots)
+  const enabled = hooks.filter(runs).length
   const totalRuns = hooks.reduce((s, h) => s + h.run_count, 0)
   const lastErr = hooks.filter(h => h.last_status === 'error').length
   const filtered = useMemo(
@@ -552,8 +682,23 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
           </div>
         )}
 
+        {rosterErr && rosterErrClosed !== rosterErrAt && (
+          // Partial impact: hooks still list and run; only the bot picker and the
+          // bot names wait for the roster.
+          <div className="mb-4 flex items-start gap-2" data-testid="hooks-roster-error">
+            <ErrorNotice
+              title={i18nT('pages.hooksPage.failed_to_load', { section: i18nT('nav.crew_members') })}
+              message={rosterErr instanceof Error ? rosterErr.message : String(rosterErr)}
+              askAgent={handoffSafe}
+              onDismiss={() => setRosterErrClosed(rosterErrAt)}
+              className="flex-1"
+            />
+            <Btn onClick={() => { void refetchRoster() }} className="shrink-0">{i18nT('pages.hooksPage.retry')}</Btn>
+          </div>
+        )}
+
         {creating ? (
-          <HookForm onSave={handleCreate} onCancel={() => setCreating(false)} />
+          <HookForm bots={bots} onSave={handleCreate} onCancel={() => setCreating(false)} />
         ) : (
           <div className="flex items-center gap-2 mb-4">
             <SendBtn onClick={() => { setCreating(true); setEditing(null) }}>{i18nT('pages.hooksPage.new_hook')}</SendBtn>
@@ -562,7 +707,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
 
         {editing && (() => {
           const h = hooks.find(x => x.id === editing)
-          return h ? <HookForm hook={h} onSave={data => handleUpdate(h.id, data)} onCancel={() => setEditing(null)} /> : null
+          return h ? <HookForm key={h.id} hook={h} bots={bots} focusScope={editFocusScope} onSave={data => handleUpdate(h.id, data)} onCancel={() => setEditing(null)} /> : null
         })()}
 
         <Card>
@@ -592,7 +737,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 <thead>
                   <tr>
                     <th aria-label={i18nT('pages.hooksPage.enabled')} className="text-left text-muted text-[12px] uppercase tracking-[.04em] px-2.5 py-2 border-b border-border font-medium w-[52px]"></th>
-                    <SortableHeader label={i18nT('pages.hooksPage.name')} sortKey="name" sort={hookSort} onToggle={toggleHookSort} className="w-[120px]" />
+                    <SortableHeader label={i18nT('pages.hooksPage.name')} sortKey="name" sort={hookSort} onToggle={toggleHookSort} className="w-[120px] sm:min-w-[160px]" />
                     <SortableHeader label={i18nT('pages.hooksPage.event')} sortKey="event" sort={hookSort} onToggle={toggleHookSort} className="w-[130px]" />
                     {/* 160px, not 200: the six long event names widen EVENT and STATUS
                         by 32px between them, which pushed this AUTO-layout table 18px
@@ -604,29 +749,31 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                         row whose Status holds both a mark and a result. */}
                     <th className="text-left text-muted text-[12px] uppercase tracking-[.04em] px-2.5 py-2 border-b border-border font-medium min-w-[160px]">{i18nT('pages.hooksPage.command')}</th>
                     <th className="text-left text-muted text-[12px] uppercase tracking-[.04em] px-2.5 py-2 border-b border-border font-medium w-[120px]">{i18nT('pages.hooksPage.matcher')}</th>
+                    <th className="text-left text-muted text-[12px] uppercase tracking-[.04em] px-2.5 py-2 border-b border-border font-medium w-[140px]">{i18nT('pages.hooksPage.scope_runs_in')}</th>
                     <SortableHeader label={i18nT('pages.hooksPage.runs')} sortKey="runs" sort={hookSort} onToggle={toggleHookSort} className="w-[60px]" />
                     <SortableHeader label={i18nT('pages.hooksPage.status')} sortKey="status" sort={hookSort} onToggle={toggleHookSort} className="w-[80px]" />
                     <SortableHeader label={i18nT('pages.hooksPage.last_run')} sortKey="lastRun" sort={hookSort} onToggle={toggleHookSort} className="w-[90px]" />
-                    {/* Pinned sticky-right per #4296. No width hint: under auto
+                    {/* Pinned sticky-right per #4296 from `sm` up; on a phone it scrolls
+                        with the rest, since a pin there covers the name. No width hint: under auto
                         table layout a specified width is only a preferred width
                         — the nowrap content's minimum still wins when larger —
                         and this cell's widest state (the armed "Delete?" label)
                         varies by locale, so a hint is either redundant or
                         overridden. */}
-                    <th className="sticky right-0 bg-card text-left text-muted text-[12px] uppercase tracking-[.04em] px-2.5 py-2 border-b border-border font-medium">
-                      {hooksTableEdges.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-border" />}
-                      {hooksTableEdges.right && <div aria-hidden="true" className="pointer-events-none absolute right-full top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent" />}
+                    <th className="relative sm:sticky right-0 bg-card text-left text-muted text-[12px] uppercase tracking-[.04em] px-2.5 py-2 border-b border-border font-medium">
+                      {hooksTableEdges.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 hidden w-px bg-border sm:block" />}
+                      {hooksTableEdges.right && <div aria-hidden="true" className="pointer-events-none absolute right-full top-0 bottom-0 hidden w-6 bg-gradient-to-l from-card to-transparent sm:block" />}
                       {i18nT('pages.hooksPage.actions')}
                     </th>
                   </tr>
                 </thead>
                 <tbody>
                   {filtered.length === 0 ? (
-                    <tr><td colSpan={9} className="text-muted italic px-2.5 py-3.5 text-sm">{i18nT('pages.hooksPage.no_matching_hooks')}</td></tr>
+                    <tr><td colSpan={10} className="text-muted italic px-2.5 py-3.5 text-sm">{i18nT('pages.hooksPage.no_matching_hooks')}</td></tr>
                   ) : sortedHooks.map((h, i) => (
                     <Fragment key={h.id}>
                     <tr className="group/hookrow hover:bg-bg-hover transition-colors">
-                      <td className={rowCell(h.enabled)}>
+                      <td className={rowCell(runs(h))}>
                         <button
                           className={`w-9 h-5 rounded-full relative transition-colors cursor-pointer ${h.enabled ? 'bg-accent' : 'bg-border'}`}
                           onClick={() => handleToggle(h.id)}
@@ -639,6 +786,9 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                           // and nothing else, so a keyboard or touch user met an ON switch
                           // beside `never fires` with nothing reconciling them. The action
                           // stays first, so the control still announces what it does.
+                          // A switch that is on for a hook that cannot run is described by the
+                          // row's own sentence, so a screen reader hears why it does not run.
+                          aria-describedby={deletedOnly(h, bots) ? `hook-scope-${h.id}` : undefined}
                           aria-label={!h.enabled ? i18nT('pages.hooksPage.enable_hook')
                             : dormantOnNote(h.event)
                               ? i18nT('pages.hooksPage.disable_hook_with_note', { note: dormantOnNote(h.event) })
@@ -648,7 +798,15 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                           <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${h.enabled ? 'left-[18px]' : 'left-0.5'}`} />
                         </button>
                       </td>
-                      <td className={rowCell(h.enabled, 'text-sm font-medium text-text')}>{h.name}</td>
+                      {/* On a phone only the first columns fit, so Runs in stacks under
+                          the name -- the same stacking the Event cell uses for its gloss. */}
+                      {/* One rule for a Runs in value in a narrow space, here and in the
+                          form's picker: one line, cut with an ellipsis, the whole value in
+                          its title. Wrapping it word by word made a phone row a column. */}
+                      <td className={rowCell(runs(h), 'text-sm font-medium text-text whitespace-normal break-words max-w-[12rem] sm:max-w-none')}>
+                        <span className="block">{h.name}</span>
+                        <span className={`sm:hidden block ${deletedOnly(h, bots) ? 'whitespace-normal' : 'truncate'} mt-0.5 text-[12px] font-normal leading-tight ${scoped(h) ? 'text-text/80' : 'text-muted'}`} title={scopeLabel(h, bots)} data-testid="hook-scope-narrow">{deletedOnly(h, bots) ? scopeFix(h) : scopeLabel(h, bots)}</span>
+                      </td>
                       {/* The gloss STACKS under the pill rather than sitting beside it.
                           This table is auto-layout inside an overflow-x scroller whose
                           ACTIONS column is `sticky right-0`, so a cell's min-content is
@@ -657,12 +815,15 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                           min-content their SUM and the sticky cell lands on LAST RUN.
                           Stacked, it is max(pill, gloss) instead. Same idiom the Status
                           cell already uses for its mark and result. */}
-                      <td className={rowCell(h.enabled, 'text-sm')}><span className="inline-flex flex-col items-start gap-0.5"><span className={`px-1.5 py-[2px] rounded-full text-[11px] font-bold border font-mono ${EVENT_STYLE[h.event] || 'bg-bg-elevated text-muted border-border'}`}>{h.event}</span>{eventGloss(h.event) && <span className="text-[11px] text-text/80 whitespace-nowrap" data-testid="lane-pill-gloss">{eventGloss(h.event)}</span>}</span></td>
+                      <td className={rowCell(runs(h), 'text-sm')}><span className="inline-flex flex-col items-start gap-0.5"><span className={`px-1.5 py-[2px] rounded-full text-[11px] font-bold border font-mono ${EVENT_STYLE[h.event] || 'bg-bg-elevated text-muted border-border'}`}>{h.event}</span>{eventGloss(h.event) && <span className="text-[11px] text-text/80 whitespace-nowrap" data-testid="lane-pill-gloss">{eventGloss(h.event)}</span>}</span></td>
                       {/* 280px plus the cell's 20px padding caps this column at 300px. */}
-                      <td className={rowCell(h.enabled, 'text-sm font-mono text-text/80')}>{h.command ? <TruncatedText full={h.command} className="block max-w-[280px]" /> : null}</td>
-                      <td className={rowCell(h.enabled, 'text-sm text-muted')}>{h.matcher ? h.matcher : <span className="italic">—</span>}</td>
-                      <td className={rowCell(h.enabled, 'text-sm font-mono')}>{h.run_count}</td>
-                      <td className={rowCell(h.enabled, 'text-sm')}>
+                      <td className={rowCell(runs(h), 'text-sm font-mono text-text/80')}>{h.command ? <TruncatedText full={h.command} className="block max-w-[280px]" /> : null}</td>
+                      <td className={rowCell(runs(h), 'text-sm text-muted')}>{h.matcher ? h.matcher : <span className="italic">—</span>}</td>
+                      {/* Wrapped, never cut: which chats a guard covers is the fact a
+                          reader checks, and a cut path hides the folder it names. */}
+                      <td className={rowCell(runs(h), `text-sm whitespace-normal break-words min-w-[160px] max-w-[160px]${scoped(h) ? '' : ' text-muted'}`)} id={`hook-scope-${h.id}`} data-testid="hook-scope">{deletedOnly(h, bots) ? scopeFix(h) : pathBreaks(scopeLabel(h, bots))}</td>
+                      <td className={rowCell(runs(h), 'text-sm font-mono')}>{h.run_count}</td>
+                      <td className={rowCell(runs(h), 'text-sm')}>
                         {/* The persisted last_error is not tooltip-only: the
                             chevron expands it beneath the row as an ErrorNotice
                             (the status column is too narrow to hold it inline). */}
@@ -743,7 +904,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                           not: one is "no run recorded", the other "no event fires
                           this". An em dash for a dormant row that has not run says
                           the first without borrowing the second's word. */}
-                      <td className={rowCell(h.enabled, 'text-sm text-muted')}>
+                      <td className={rowCell(runs(h), 'text-sm text-muted')}>
                         {!h.last_run && dormantMark(h.event)
                           ? <span className="italic">—</span>
                           : timeAgo(h.last_run)}
@@ -758,14 +919,14 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                           aria-label: the header already names the column, and a
                           cell label would triple-name the ⋯ trigger for screen
                           readers. */}
-                      <td className="sticky right-0 bg-card px-2.5 py-2 border-b border-border text-sm whitespace-nowrap">
+                      <td className="relative sm:sticky right-0 bg-card px-2.5 py-2 border-b border-border text-sm whitespace-nowrap">
                         <div aria-hidden className={`absolute inset-0 -z-10 transition-colors ${i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/hookrow:bg-bg-hover'}`} />
-                        {hooksTableEdges.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-border" />}
+                        {hooksTableEdges.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 hidden w-px bg-border sm:block" />}
                         {/* The fade must ramp toward the surface it abuts: on a
                             hovered odd row that is the hover tint, not the card
                             (even rows keep from-card — zebra outranks the row's
                             hover utility, so their surface never changes). */}
-                        {hooksTableEdges.right && <div aria-hidden="true" className={`pointer-events-none absolute right-full top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent ${i % 2 === 1 ? '' : 'group-hover/hookrow:from-bg-hover'}`} />}
+                        {hooksTableEdges.right && <div aria-hidden="true" className={`pointer-events-none absolute right-full top-0 bottom-0 hidden w-6 bg-gradient-to-l sm:block from-card to-transparent ${i % 2 === 1 ? '' : 'group-hover/hookrow:from-bg-hover'}`} />}
                         {/* Two controls plus the overflow menu (max-two-buttons-per-row,
                             following CronRowActions). Test stays in the row as the
                             per-glance action; Edit lives in the ⋯ menu. Delete stays a
@@ -814,7 +975,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                                 <Play size={13} className="shrink-0 text-accent" />
                                 <span>{i18nT('pages.hooksPage.test')}</span>
                               </DropdownMenuItem>
-                              <DropdownMenuItem onSelect={() => { setEditing(h.id); setCreating(false) }}>
+                              <DropdownMenuItem onSelect={() => { setEditFocusScope(false); setEditing(h.id); setCreating(false) }}>
                                 <Pencil size={13} className="shrink-0 text-muted" />
                                 <span>{i18nT('pages.hooksPage.edit')}</span>
                               </DropdownMenuItem>
@@ -825,7 +986,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                     </tr>
                     {openErrorId === h.id && h.last_error && (
                       <tr>
-                        <td colSpan={9} className="p-0 border-b border-border">
+                        <td colSpan={10} className="p-0 border-b border-border">
                           {/* Sticky-left, scroller-wide: see hooksScrollerWidth. */}
                           <div className="sticky left-0 px-2.5 py-2" style={hooksScrollerWidth ? { width: hooksScrollerWidth } : undefined}>
                             {/* No hand-off while a HookForm is open (`creating` /
