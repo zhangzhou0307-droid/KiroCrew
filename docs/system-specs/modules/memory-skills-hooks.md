@@ -8982,6 +8982,19 @@ wedged owner frame still reads as a gate stall.
 | `script_hooks` | Running script hooks: a hook process's environment (`_hook_subprocess_env`, the one reader of `_HOOK_BASE_ENV_KEYS`), one hook's sandboxed run (`run_script_hook`) and its `ScriptHookResult`, and `ScriptHookStore`, which persists the Hooks page's hooks, validates every edit and fires the hooks an event matches; it parses `hooks.json` from its bytes (as do the strict read in `hook_dispatch`, the import sanitizer and the restore's check of a bundle's copy before it installs it), so UTF-8 with or without a byte-order mark, UTF-16 (Windows PowerShell 5.1's default) and UTF-32 all load, and bytes none of those decode are a failed load; a store whose load could not read or represent `hooks.json` reloads from disk at its next edit and, while the file still cannot be loaded, refuses every save with `WebhookStoreUnreadable` (503 at the hooks routes) rather than writing its empty in-memory list over the file; `fire` sits beside `run_script_hook`, and `test_hook_events_kas_triggers` reads its source through the object |
 | `hook_manager` | `HookManager`: the message hooks, the tool gate's two entry points (`judge`, which walks `GATE_TIERS`, and `on_tool_call`, its keyword form) under `_fail_closed_on_gate_crash`, the `hooks` config subscription and its SEL-audited approval-set diff, and the effective deny set for callers outside the gate |
 
+A `hook.create` card shows the agent's required `does` sentence as its Does row
+(`change_card_hook._does_line` refuses an empty, multi-sentence or generic one, or one
+that only repeats the name); the line is not part of the create body, so the hook does
+not store it. The Does row is the card's lead row (`leadField` in `cardRegistry.ts`),
+read above the warning. The card's Why row is the agent's required `reason`, one full
+first-person sentence (`change_card_hook.reason_line` refuses a fragment back to the
+agent before a card is raised). A hook a person creates from a `hook.create` card is stored in
+`hooks.json` like any other: the card's apply step posts to the Hooks create route, which on that admitted
+step (`request_hook.REQ_CARD_HOOK_CREATE`, set by `_arm_card_undo_cron_guard`) also
+refuses a folder that now resolves elsewhere than the card showed, or a bot deleted
+since. The card offers no Undo (`change_card_catalog_plans.offers_no_undo`): the Hooks
+tab edits, switches off and deletes the hook.
+
 Where a Hooks-page hook fires is `kiro_crew.hook_scope`, a stdlib-only module outside
 this package that its owners import at call time: the `scope_bot` / `scope_folder`
 fields' validation and load (an unreadable value fires nowhere), and one decision per

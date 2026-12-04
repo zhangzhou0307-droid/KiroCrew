@@ -10,6 +10,9 @@ const REFUSALS: Record<string, () => string> = {
   owner_only: () => i18nT('components.changeCards.refusal_owner_only'),
   plan_mismatch: () => i18nT('components.changeCards.refusal_plan_mismatch'),
   changed_since_preview: () => i18nT('components.changeCards.refusal_changed_since_preview'),
+  // A hook card's press, or a tick's re-preview, after its bot or folder changed.
+  bot_deleted: () => i18nT('components.changeCards.refusal_hook_bot_deleted'),
+  folder_moved: () => i18nT('components.changeCards.refusal_hook_folder_moved'),
   changed_since_apply: () => i18nT('components.changeCards.refusal_changed_since_apply'),
   stale_revision: () => i18nT('components.changeCards.refusal_stale_revision'),
   card_busy: () => i18nT('components.changeCards.refusal_card_busy'),

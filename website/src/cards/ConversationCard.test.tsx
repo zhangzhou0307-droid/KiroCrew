@@ -459,6 +459,61 @@ describe('change card', () => {
     expect(stepCalls().map(c => c.url)).toEqual(['/api/agents'])
   })
 
+  it('says why a hook card created nothing, closes on Dismiss, and shows the next failure again', async () => {
+    server.use(http.post('/api/hooks', () => HttpResponse.json({ error: 'the bot on the card was deleted', code: 'bot_deleted' }, { status: 409 })))
+    pending = [card({ kind: 'hook.create', plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null } })]
+    renderCards()
+    fireEvent.click(await screen.findByTestId('change-card-apply'))
+    const error = () => screen.queryByTestId('change-card-error')?.textContent ?? ''
+    await waitFor(() => expect(error()).toContain(L('refusal_hook_bot_deleted')))
+    fireEvent.click(within(screen.getByTestId('change-card-error')).getByRole('button'))
+    expect(error()).toBe('')
+    await waitFor(() => expect((screen.getByTestId('change-card-apply') as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(screen.getByTestId('change-card-apply'))
+    await waitFor(() => expect(error()).toContain(L('refusal_hook_bot_deleted')))
+  })
+
+  it('reads what a hook does above the warning, and keeps the other rows below it', async () => {
+    pending = [card({
+      kind: 'hook.create',
+      risk: 'code_exec',
+      changes: [
+        { field: 'hook_matcher', label: 'Runs before', after: 'execute_bash' },
+        { field: 'hook_does', label: 'Does', after: 'Stops git checkout in /work/repo' },
+        { field: 'hook_command', label: 'Command', after: 'exit 0' },
+      ],
+      plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null },
+    })]
+    renderCards()
+    const lead = await screen.findByTestId('change-card-lead')
+    const risk = screen.getByTestId('change-card-risk')
+    const rows = screen.getByTestId('change-card-rows')
+    expect(lead.textContent).toContain('Stops git checkout in /work/repo')
+    expect(lead.compareDocumentPosition(risk) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(risk.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(rows.textContent).not.toContain('Stops git checkout')
+    expect(rows.textContent).toContain('execute_bash')
+  })
+
+  it('shows a refused tick again after the person closed the same refusal', async () => {
+    server.use(http.post('/api/cards/:id/preview', () => HttpResponse.json({ error: 'the bot on the card was deleted', code: 'bot_deleted' }, { status: 400 })))
+    pending = [card({
+      kind: 'hook.create',
+      editable: ['scope_bot', 'scope_folder'],
+      params: { offer_bot: 'm-1', offer_folder: '/work/repo', scope_bot: 'm-1', scope_folder: '' },
+      changes: [{ field: 'hook_scope_offer', label: 'Runs in', bot: 'm-1', bot_name: 'Ray Bot', folder: '/work/repo', after: { bot: 'm-1', folder: '' } } as never],
+      plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null },
+    })]
+    renderCards()
+    const error = () => screen.queryByTestId('change-card-error')?.textContent ?? ''
+    fireEvent.click(await screen.findByTestId('change-card-hook-scope-folder'))
+    await waitFor(() => expect(error()).toContain(L('refusal_hook_bot_deleted')))
+    fireEvent.click(within(screen.getByTestId('change-card-error')).getByRole('button'))
+    expect(error()).toBe('')
+    fireEvent.click(screen.getByTestId('change-card-hook-scope-folder'))
+    await waitFor(() => expect(error()).toContain(L('refusal_hook_bot_deleted')))
+  })
+
   it('fills a later step from the earlier step response', async () => {
     server.use(http.post('/api/agents', () => HttpResponse.json({ ok: true, member_id: 'm-42', name: 'radar' })))
     pending = [card({
