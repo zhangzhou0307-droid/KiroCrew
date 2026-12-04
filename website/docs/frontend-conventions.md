@@ -891,6 +891,8 @@ Three habits belong to the same concern:
   only reads members out of it, as the sidebar does for `slotStatusDetail`, or
   select what the component draws, as the `spawn_run` card does with its wave's
   counts (the sub-agent map moves on every streamed sub-agent chunk).
+  A hook a page calls subscribes the whole page: read what a menu draws in the
+  menu, as the artifact page's "Send to a session" submenu does.
 - **Don't re-rank a list on mid-turn activity.** An ordering key should move on
   settled events only, or rows swap under the pointer while several sessions work.
 - **Derive per message, not per frame.** A derivation over the whole transcript
