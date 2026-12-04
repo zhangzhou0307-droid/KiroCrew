@@ -1634,9 +1634,10 @@ def _judge_with_twins(
         return _NAIVE_TWIN_TOO_LONG
     spaced = glue._spaced(tool_name)
     twins = [spaced] if spaced != tool_name else []
-    if not glue._quote_walk_closes(tool_name):
+    if not glue._quote_walk_closes(tool_name) or glue._payload_is_glued(tool_name):
         # The walk ends inside a quote it cannot close (an apostrophe in a comment or a
-        # here-document, say), so its separators are unproven: also read the naive twin.
+        # here-document, say), or a quoted ``-c`` / ``eval`` payload has a glued separator
+        # the spaced twin leaves alone: also read the naive twin.
         naive = glue._naively_spaced(tool_name)
         if naive != tool_name and naive not in twins:
             twins.append(naive)

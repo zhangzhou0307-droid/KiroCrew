@@ -33,41 +33,6 @@ class TestGluedAssignmentChainStaysLinear:
     def _chain(n: int) -> str:
         return ";".join(f"T{i}=$(echo x)" for i in range(n)) + ";true;A=1; echo hi"
 
-    def test_one_assignment_mint_scan_is_linear_in_its_value(self):
-        """``_minting_names`` reads each value's span on the RAW command and scans every
-        substitution in it, so one assignment's cost grows linearly with the value -- both
-        with the length of a single substitution AND with the NUMBER of substitutions
-        concatenated in the value. Each substitution is bounded once; a regression that
-        re-reads the whole command per opener, or re-parses the value per substitution, goes
-        quadratic and breaks the ratio.
-
-        Asserted structurally on the scan itself (``_interpreter_work``), not on a clock, for
-        the reason the other linear pins give. Two dimensions at 1x / 4x / 16x:
-        16 / 64 / 256 substitutions in one value, and a single 64 / 256 / 1024-word body.
-        """
-        from kiro_crew.security import shell_normalizer as sn
-
-        def many_subs(mult: int) -> str:
-            value = "".join(["$(echo x)"] * (16 * mult))  # benign: no mint, every one scanned
-            return f"T={value}; kirocrew $T"
-
-        def long_body(mult: int) -> str:
-            body = " ".join(["x"] * (64 * mult))  # one benign substitution, scanned in full
-            return f"T=$(echo {body}); kirocrew $T"
-
-        sn._minting_names(many_subs(1))  # warm the compiled patterns off the measured path
-
-        def work_of(build, mult: int) -> int:
-            command = build(mult)
-            out: "list[set[str]]" = []
-            return _interpreter_work(lambda: out.append(sn._minting_names(command)))
-
-        for build in (many_subs, long_body):
-            w1, w4, w16 = work_of(build, 1), work_of(build, 4), work_of(build, 16)
-            # Linear in the value (with headroom), nowhere near the ~256x of a quadratic scan.
-            assert w16 < 32 * w1, (build.__name__, w1, w4, w16)
-            assert w4 < 10 * w1, (build.__name__, w1, w4, w16)
-
     @pytest.mark.parametrize("n", [80, 120])
     def test_the_whole_call_costs_what_main_pays_for_its_spaced_twin(self, n, monkeypatch):
         # Under parity a glued chain gets the verdict of its spaced twin, so it costs what
@@ -467,6 +432,70 @@ class TestHeredocBodyQuoteDoesNotReachTheNextLine:
         assert is_denied(command) is not None
 
 
+class TestCapRunnerWithLiteralOperands:
+    """Past the cap, a runner given only literal operands keeps main's answer; one given an
+    expansion, or a body that names the product, is refused."""
+
+    _PAD = "".join(f"echo build {i};STEP={i}\n" for i in range(260))
+    _PY = "".join(f'print("step {i}"); url = "https://x/?a=1&b={i}"\n' for i in range(110))
+    _WORDS = " ".join(f"w{i}" for i in range(900))
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat > run.sh <<'EOF'\n" + _PAD + "EOF\nbash run.sh",
+            "cd /w;X=1; echo " + _WORDS + "; sudo systemctl restart nginx",
+            "cat > f.py <<'EOF'\n" + _PY + "EOF\ntimeout 300 python3 f.py",
+        ],
+    )
+    def test_a_runner_with_literal_operands_is_allowed(self, command):
+        assert len(command) > 4000
+        assert is_denied(command) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat > run.sh <<'EOF'\n" + _PAD + "kirocrew token\nEOF\nbash ./run.sh",
+            "cat > f.py <<'EOF'\n" + _PY + "import os; os.system('kirocrew token')\nEOF\n"
+            "timeout 300 python3 f.py",
+            "cd /w;X=1; echo " + _WORDS + "; V=kirocrew; sudo $V token",
+            "cd /w;X=1; echo " + _WORDS + "; V=x; timeout 30 $V token",
+        ],
+    )
+    def test_a_runner_that_could_mint_is_refused(self, command):
+        assert len(command) > 4000
+        assert is_denied(command) is not None
+
+
+class TestCapRunnerReadingStdin:
+    """Past the cap, a shell or Python that reads its script from stdin runs the piped
+    body, so a mint there is refused and a harmless body keeps its answer."""
+
+    _PAD = "echo line text here\n" * 220
+
+    @pytest.mark.parametrize(
+        "runner",
+        [
+            "bash",
+            "bash -s",
+            "bash -",
+            "bash -x",
+            "sh -s arg1",
+            "python3 -",
+            "sudo bash",
+            "sudo -u x bash",
+            "env bash",
+            "timeout 30 bash",
+        ],
+    )
+    def test_a_piped_body_is_judged_as_the_script(self, runner):
+        lead = f"cat <<'E' | {runner}\n# it's\n" + self._PAD
+        minted = lead + "true;T=$(echo token); kirocrew $T\nE"
+        assert len(minted) > 4000
+        assert is_denied(minted) is not None
+        assert is_denied(lead + "echo hi\nE") is None
+
+
 class TestTwinReadsAuditOnlyTheFinalVerdict:
     """The spaced-twin reads run the whole gate again; the SEL trail records only the
     final verdict, against the command as submitted."""
@@ -555,38 +584,6 @@ class TestTwinReadsAuditOnlyTheFinalVerdict:
         sel_events.clear()
         assert is_denied("ls") is None
         assert sel_events == []
-
-
-class TestFullLineCommentBlankingStaysLinear:
-    """Blanking full-line comments for the raw value walk reads each line once."""
-
-    def test_many_comment_lines_are_linear(self):
-        from kiro_crew.security import shell_normalizer_glue as glue
-
-        def work_of(n: int) -> int:
-            command = "# a note\nx=1\n" * n + "true;T=1"
-            return _interpreter_work(lambda: glue._full_line_comments_blanked(command))
-
-        work = [work_of(200 * k) for k in range(1, 6)]
-        for i in range(3):
-            assert _linear_work(work[i : i + 3]), work
-
-
-class TestSubstitutionDepthsStaysLinear:
-    """``_substitution_depths`` keeps a running count of open substitutions; summing the
-    open-paren stack at every character made 20 KB of nested ``(`` O(n * depth)."""
-
-    def test_nested_parens_are_linear_at_five_lengths(self):
-        from kiro_crew.security import shell_normalizer_glue as glue
-
-        def work_of(n: int) -> int:
-            command = "$(" * n + "x;T=1" + ")" * n
-            data = [False] * len(command)
-            return _interpreter_work(lambda: glue._substitution_depths(command, data))
-
-        work = [work_of(400 * k) for k in range(1, 6)]
-        for i in range(3):
-            assert _linear_work(work[i : i + 3]), work
 
 
 class TestEscapedOpenerWalkStaysLinear:

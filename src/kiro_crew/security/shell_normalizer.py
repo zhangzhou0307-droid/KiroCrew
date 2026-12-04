@@ -36,12 +36,10 @@ import contextvars
 import math
 import os
 import re
-import shlex
 from typing import TYPE_CHECKING
 
 from kiro_crew.trust_patterns import ENV_ASSIGNMENT_RE
 
-from . import shell_normalizer_glue as _glue
 from .call_views import once_per_call
 from .shell_normalizer_escapes import (  # noqa: F401  (also re-exported for importers)
     _ANSI_C_QUOTE_RE,
@@ -56,7 +54,6 @@ from .shell_normalizer_globs import (  # noqa: F401  (also re-exported for impor
     _glob_could_expand_to,
     _glob_to_regex,
 )
-from .shell_normalizer_glue import _minting_names  # noqa: F401  (re-exported for importers)
 from .shell_normalizer_options import _shell_option_run
 from .shell_normalizer_programs import (  # noqa: F401  (also re-exported for importers)
     _DATA_CONSUMER_PROGRAMS,
@@ -89,8 +86,6 @@ from .shell_normalizer_values import (  # noqa: F401  (also re-exported for impo
     _INDIRECT_VAR_USE_RE,
     _PARAM_TRANSFORM_RE,
     _expand_variable_uses,
-    _mint_verb_in_suffix,
-    _mint_verb_in_text,
     _protected_name_in_substitution,
 )
 from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for importers)
@@ -899,13 +894,6 @@ def _self_tokens(
             )
         elif _HEREDOC_RESET.get() and "<<" in command:
             command = _heredoc_body_quotes_literal(command)
-        if resolve and _glue._GLUE_PAD.get():
-            command = _glue._pad_glued_assignment_separators(command)
-        # The resolver's RAW value reader needs the text before active newlines become
-        # `` ; ``: a here-document body keeps its own lines, so the reader can skip the
-        # body as one span and read the value around it. The tokens below still use the
-        # flattened command.
-        raw_command = command
         if "\n" in command:
             command = "".join(
                 " ; " if step.active and step.char == "\n" else step.text
@@ -914,7 +902,7 @@ def _self_tokens(
         tokens = normalize_shell_command(command)
         if not resolve:
             return tokens
-        return _resolve_function_aliases(_resolve_local_assignments(tokens, raw_command))
+        return _resolve_function_aliases(_resolve_local_assignments(tokens))
     except Exception:
         return []
 
@@ -966,63 +954,31 @@ def _resolve_function_aliases(tokens: "list[str]") -> "list[str]":
     return [aliases.get(tk, tk) for tk in tokens]
 
 
-def _value_mints_verb(text: str, *, parse_check: bool = True) -> bool:
-    """True if *text* -- a raw assignment value, or a substitution body inside one --
-    computes the credential-minting verb.
+def _mint_verb_in_substitution(tokens: "list[str]", idx: int) -> bool:
+    """True if the substitution starting at *idx* prints the credential-minting verb.
 
-    *text* is read the way the shell runs it: :func:`_shell_tokens` performs empty-quote
-    joining (``to""ken`` -> ``token``), ``$'...'`` / ``$"..."`` decoding and backslash
-    de-escaping, so a verb obfuscated inside the substitution body is seen, and the quotes
-    that would otherwise mis-bound a ``$(...)`` nested in ``"${...}"`` are gone before the
-    bodies are found. A verb obfuscation the tokenizer cannot read (unbalanced quotes) fails
-    CLOSED -- it REFUSES, rather than under-reading. Each substitution inside the dequoted
-    text is scanned, and its own body recursively, so a verb nested any depth down
-    (``$(echo $(printf token))``, ``"${U:-$(printf token)}"``) is still found.
-
-    The bodies are walked with an explicit stack, not recursion, so a deeply nested value
-    cannot exhaust the interpreter stack. A value nested past ``_MINT_VALUE_MAX_DEPTH``
-    levels, or any error while reading it, REFUSES: an error here would otherwise reach
-    ``_self_tokens``'s catch, which drops the frame and lets the command through.
+    The program-name twin of this check answers "does this compute a protected
+    PROGRAM?".  This one answers "does it compute the VERB?", for the spelling that
+    hides that half instead (``T=$(printf <verb>); <name> $T``).
     """
-    from . import _submodule
-
-    try:
-        stack = [(text, 0)]
-        while stack:
-            value, depth = stack.pop()
-            if depth > _MINT_VALUE_MAX_DEPTH:
-                return True  # nested deeper than the reader bounds: refuse, never under-read
-            if parse_check:
-                try:
-                    shlex.split(
-                        _submodule("shell_normalizer_escapes")._decode_shell_quoted_literals(
-                            _glue._quoted_heredoc_bodies_removed(value)
-                        ),
-                        posix=True,
-                    )
-                except ValueError:
-                    return True  # the shell itself would not parse this value: refuse
-            words = _shell_tokens(value)
-            if any(_is_mint_verb(word) for word in words):
-                return True
-            # Only a PROVEN (closed) body; an unproven one is the whole remainder this level
-            # already read, so reading it again would be quadratic and find nothing new.
-            stack.extend(
-                (body, depth + 1)
-                for body, proven in _substitution_body_spans(" ".join(words))
-                if proven
-            )
-        return False
-    except Exception:
-        return True  # an unreadable value refuses; the frame catch would otherwise allow it
+    return _mint_verb_in_text(" ".join(tokens[idx:]))
 
 
-# Substitution nesting the mint value reader follows before it refuses. Real values nest a
-# few levels; the bound keeps the walk's cost finite on a hostile value.
-_MINT_VALUE_MAX_DEPTH = 64
+@once_per_call()
+def _mint_verb_in_text(joined: str) -> bool:
+    """:func:`_mint_verb_in_substitution`'s answer for one suffix text, kept per gate call.
+
+    Pure in its text, so a repeat read is the same answer. Frames of a command whose
+    substitutions never close are suffixes of one another and share their assignment
+    suffixes; without the memo each frame reads each suffix again (cubic in length).
+    """
+    for body in _substitution_bodies(joined):
+        if any(_is_mint_verb(word) for word in body.split()):
+            return True
+    return False
 
 
-def _resolve_local_assignments(tokens: "list[str]", command: str = "") -> "list[str]":
+def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
     """Substitute ``$VAR`` uses with a literal assigned earlier in the same command.
 
     Only LITERAL right-hand sides are tracked, and only assignments that appear in
@@ -1036,11 +992,6 @@ def _resolve_local_assignments(tokens: "list[str]", command: str = "") -> "list[
     """
     values: dict[str, str] = {}
     out: list[str] = []
-    # Names whose value computes the mint verb, read on the RAW *command* text (not these
-    # dequoted tokens); computed once, on first need. Empty *command* (a direct caller that
-    # passes none) leaves it empty, so the mint binding is simply not added.
-    minting: "set[str] | None" = None
-    raw_clear: "set[str]" = set()  # names whose raw value parsed and did not mint
     # ``X=<name>;$X <verb>`` glues the assignment and the next command into ONE token,
     # because ``shlex`` splits on whitespace only.  Split on top-level control operators
     # first so the assignment is seen as an assignment and the use as a use.
@@ -1112,33 +1063,12 @@ def _resolve_local_assignments(tokens: "list[str]", command: str = "") -> "list[
             produced = _protected_name_in_substitution(tokens, idx)
             if produced:
                 values[assign.group(1)] = produced
-            else:
+            elif _mint_verb_in_substitution(tokens, idx):
                 # ``T=$(printf <verb>); <name> $T`` computes the VERB rather than the
                 # program.  Same reasoning as the program case: the value only matters
                 # where it is later used, so binding it to the verb is the safe
                 # over-approximation.
-                #
-                # Identification is the UNION of two readers, because four rounds showed
-                # each misses a spelling the other sees. Reader (b) is the raw-span walk
-                # (``minting``, which keeps the quoted-space reading). Reader (a) is the
-                # dequoted token suffix base itself reads -- ``_mint_verb_in_text`` over
-                # ``tokens[idx:]`` -- which sees an assignment whose ``NAME=`` or ``$`` only
-                # the dequoting reveals: an ``export`` / ``declare`` / ``local`` /
-                # ``readonly`` / ``typeset`` argument with the word quoted, or an escaped
-                # ``\\$(`` in a ``-c`` / ``eval`` / backtick payload frame. Either reader
-                # convicting binds the name; both read the value with ``_value_mints_verb``.
-                if not _glue._GLUE_PAD.get():
-                    # A frame that is not padded reads exactly as main does.
-                    if _mint_verb_in_suffix(" ".join(tokens[idx:])):
-                        values[assign.group(1)] = "token"
-                    out.append(token)
-                    continue
-                if minting is None:
-                    minting, raw_clear, _ = _glue._raw_value_reads(command)
-                if assign.group(1) in minting or _glue._token_value_mints_verb(
-                    tokens, idx, raw_clear
-                ):
-                    values[assign.group(1)] = "token"
+                values[assign.group(1)] = "token"
             out.append(token)
             continue
         if assign and assign.group(2):
@@ -1516,7 +1446,7 @@ def _shell_payload_walk(
     memo = _CALL_VIEWS.get()
     if memo is None:
         return _shell_payload_walk_uncached(text_lower, literal_single_quotes)
-    key = ("payload_walk", text_lower, literal_single_quotes, _glue._WALK_NO_GLUE.get())
+    key = ("payload_walk", text_lower, literal_single_quotes)  # redirect views' keys are str
     frames = memo.get(key)
     if frames is None:
         # The text as the gate call submitted it, when this is that text: only the
@@ -1553,7 +1483,7 @@ def _shell_payload_walk_uncached(
     finite.
     """
     out: list[tuple[str, list[str]]] = []
-    seen: dict[tuple[str, bool, bool], tuple[bool, bool, float]] = {}
+    seen: dict[tuple[str, bool], tuple[bool, bool, float]] = {}
     appended: set[tuple[str, tuple[str, ...]]] = set()
     cut_rebuilds: dict[tuple[str, str], str] = {}  # each cut pipeline's rebuild, made once
     # The third field is whether this frame may perform the ``eval`` argument join.
@@ -1575,21 +1505,21 @@ def _shell_payload_walk_uncached(
     # is the rest of a cut line). The seventh: how often it may be rebuilt again (a cut's
     # rebuild, the pipes left in its pipeline). A join inherits both; ``seen`` keeps each
     # text's most work asked (join, cut, rebuilds), and a text asked more is walked again.
-    pending: "list[tuple[str, int, bool, bool, str | None, bool, float, bool]]" = [
-        (text_lower, len(text_lower) + 1, True, False, None, True, math.inf, False)
+    pending: "list[tuple[str, int, bool, bool, str | None, bool, float]]" = [
+        (text_lower, len(text_lower) + 1, True, False, None, True, math.inf)
     ]
     if "<<" in text_lower:
-        pending.append((text_lower, len(text_lower) + 1, True, True, cased, True, math.inf, False))
-    _glue._queue_top_glue_frame(pending, text_lower)  # glued-mint read, on the folded view
+        pending.append((text_lower, len(text_lower) + 1, True, True, cased, True, math.inf))
     while pending:
-        source, parent_len, allow_join, reset, source_cased, cuts, rebuilds, glue = pending.pop()
-        flags = ((_HEREDOC_RESET, reset), (_glue._GLUE_PAD, glue))
-        markers = [(var, var.set(True)) for var, on in flags if on]
-        try:
-            tokens = _self_tokens(source, cased=source_cased if reset else None)
-        finally:
-            for var, marker in markers:
-                var.reset(marker)
+        source, parent_len, allow_join, reset, source_cased, cuts, rebuilds = pending.pop()
+        if reset:
+            marker = _HEREDOC_RESET.set(True)
+            try:
+                tokens = _self_tokens(source, cased=source_cased)
+            finally:
+                _HEREDOC_RESET.reset(marker)
+        else:
+            tokens = _self_tokens(source)
         if not tokens:
             continue
         signature = (source, tuple(tokens))
@@ -1635,14 +1565,13 @@ def _shell_payload_walk_uncached(
             payload = _decode_printf_escapes(payload)
             joined = payload in joined_here
             work = (payload_cuts and cuts, min(left, rebuilds)) if joined else (payload_cuts, left)
-            had = seen.get((payload, reset, glue), (False, False, -1.0))
+            had = seen.get((payload, reset), (False, False, -1.0))
             most = (had[0] or not joined, had[1] or work[0], max(had[2], work[1]))
             if left < 0 or len(payload) >= parent_len or most == had:
                 continue  # left < 0: a cut pipeline's rebuild with no pipe left
-            seen[payload, reset, glue] = most
+            seen[payload, reset] = most
             payload_cased = _cased_payload(source_cased, source, payload) if reset else None
-            pending.append((payload, len(source), most[0], reset, payload_cased, *most[1:], glue))
-            _glue._queue_padded_child(pending, seen)  # pads the as-written child just appended
+            pending.append((payload, len(source), most[0], reset, payload_cased, *most[1:]))
     return out
 
 
