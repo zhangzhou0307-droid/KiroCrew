@@ -52,10 +52,13 @@ This RFC proposes:
   away. A change under one build now keeps every drawn page and replaces each
   as its new read lands.
 
-  <!-- MEASURED: the 22k and 92k far-view table from the dots-only timing run goes here. -->
-  | store | far view: first dots / all dots | pan and pinch frame p95 | load |
+  Measured on a pod with a synthetic store, phone viewport 390 x 844, headless
+  Chromium with software WebGL, loopback (so the frame times show the tab's own
+  work, not a phone's GPU):
+
+  | store | far view: first dots / all dots | frame p95: one-finger pan / zoom | 1-minute load |
   |---|---|---|---|
-  | to be filled from the measuring run | | | |
+  | 23,015 memories | 345 ms / 1,095 ms | 66.6 ms / 16.8 ms (median 16.7 ms in both) | 16 to 21 |
 - **Place rows with no vector by their tags.**
 - **Draw with cosmos.gl 3.x** instead of sigma 3, in a lazy chunk. On an NVIDIA
   T4 it spends about 0.7 ms per frame against sigma's 6.2 ms at 23k, which is
