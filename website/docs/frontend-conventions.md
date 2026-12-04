@@ -891,6 +891,11 @@ Three habits belong to the same concern:
   only reads members out of it, as the sidebar does for `slotStatusDetail`, or
   select what the component draws, as the `spawn_run` card does with its wave's
   counts (the sub-agent map moves on every streamed sub-agent chunk).
+  A component that reads only a few fields of each member selects the map with
+  an equality over exactly those fields, so a streamed frame that moves nothing
+  else does not wake it (the side panel's Dashboard does this for sub-agents and
+  workflow runs, and types its input as a `Pick` over the same field list, so a
+  new read outside it fails to compile).
 - **Don't re-rank a list on mid-turn activity.** An ordering key should move on
   settled events only, or rows swap under the pointer while several sessions work.
 - **Derive per message, not per frame.** A derivation over the whole transcript
