@@ -1603,7 +1603,6 @@ def _judge_with_twins(
     )
     if verdict is not None or not isinstance(tool_name, str):
         return verdict
-    from . import argv_floor_self as _argv_self
     from . import shell_normalizer_glue as glue
 
     if not (glue._wants_glue_frame(tool_name) or glue._wants_glue_frame(tool_name.lower())):
@@ -1617,24 +1616,12 @@ def _judge_with_twins(
             naive = glue._naively_spaced(tool_name)
             if naive != tool_name and naive not in twins:
                 twins.append(naive)
-        elif (data := glue._cap_data_view(tool_name)) is not None and glue._quote_walk_closes(data):
-            # Every unproven quote sat in a here-document body no shell reads: the line
-            # with those bodies blanked is the one bash runs, so read its spaced twin.
-            blanked = glue._spaced(data)
-            if blanked != tool_name and blanked not in twins:
-                twins.append(blanked)
         else:
             # The naive twin is read by the whole gate again; past this length that read
-            # costs seconds, so a command that could reach the product CLI is refused
-            # instead (fails closed). One the self floor proves cannot reach it keeps
-            # its as-written answer: spacing adds no name. A here-document body no
-            # program runs is data, read through the mint floor's own view and guard.
+            # costs seconds, so a command whose spacing could change its answer is refused
+            # instead (fails closed); any other keeps its as-written answer.
             lowered = tool_name.lower()
-            guarded = "\r" in lowered or any(
-                "<<" in line and line.endswith("\\") for line in lowered.split("\n")
-            )
-            view = lowered if guarded else _argv_self._heredoc_data_view(tool_name).lower()
-            if _argv_self._self_floor_can_fire(view):
+            if glue._cap_could_mint(tool_name):
                 _rules = _submodule("denied_rules")
                 mint = _rules._SELF_PROTECTION_FLOOR_BY_ID["credential-exfil-kirocrew-token"]
                 # The rule's effective set, as _is_denied_once reads it: an operator who

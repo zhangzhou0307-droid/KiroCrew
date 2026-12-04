@@ -117,99 +117,50 @@ def _quote_walk_closes(text: str) -> bool:
     return state == 0
 
 
-#: A write target or ``git add`` path the cap may trust: relative, plain characters only.
-_PLAIN_PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-/]*")
-_REDIRECT_OUT_RE = re.compile(r"(?:1)?(>>?)(.*)", re.S)
-
-
-def _plain_relative_path(word: str) -> bool:
-    """A literal relative path that names no git control file: no ``..``, no leading
-    ``/``, ``~``, ``$`` or ``.git``, and no component named ``attributes`` or ``config``."""
-    if not _PLAIN_PATH_RE.fullmatch(word) or word.startswith(".git"):
-        return False
-    parts = word.split("/")
-    return ".." not in parts and not ({"attributes", "config"} & set(parts))
-
-
-def _heredoc_write_target_ok(cmd: "object") -> bool:
-    """*cmd* is a bare ``cat`` or ``tee`` whose output goes nowhere else or to one plain
-    relative path, with no other operand or option."""
-    argv = [w.raw for w in cmd.argv]  # type: ignore[attr-defined]
-    outs: "list[str]" = []
-    for op, target in cmd.redirects:  # type: ignore[attr-defined]
-        if op.raw.startswith("<<"):
-            continue
-        match = _REDIRECT_OUT_RE.fullmatch(op.raw)
-        if match is None:
-            return False
-        outs.append(match.group(2) or (target.raw if target is not None else ""))
-    if argv == ["cat"]:
-        paths = outs
-    elif len(argv) == 2 and argv[0] == "tee" and not outs:
-        paths = argv[1:]
-    else:
-        return False
-    return len(paths) <= 1 and all(_plain_relative_path(p) for p in paths)
-
-
-def _git_add_of_plain_paths(argv: "list[str]") -> bool:
-    """``git add [--] <path>...`` with plain relative paths only: no option, no ``-c``."""
-    if argv[:2] != ["git", "add"]:
-        return False
-    paths = argv[3:] if argv[2:3] == ["--"] else argv[2:]
-    return bool(paths) and all(_plain_relative_path(p) for p in paths)
-
-
-def _cap_data_view(text: str) -> "str | None":
-    """*text* with each quoted here-document body blanked, when that body provably reaches
-    no shell: its command is a bare ``cat`` / ``tee`` writing nowhere or to one plain
-    relative path, nothing outside the bodies pipes, groups, substitutes or backgrounds,
-    and every other command is read-only (``is_read_only_bash``), a plain ``cd`` or a
-    ``git add`` of plain paths. ``None`` when that cannot be proven. Only the cap reads it."""
-    if "<<" not in text or "\r" in text:
-        return None
-    from .argv_floor_self import _any_decorated_heredoc_tag, _is_plain_cd
-    from .readonly_bash import is_read_only_bash
+def _cap_could_mint(text: str) -> bool:
+    """Whether a command past the naive-twin cap must be refused: true when spacing its
+    separators could let it mint. That is when the text outside its here-document
+    bodies and comments leaves a quote open, (a) a computed assignment of the naive
+    twin is not strictly benign, (b) the de-quoted text names the product, or (c) a
+    command of that outside text puts an expansion in its command word or runs its
+    arguments (a nested shell, ``eval``/``source``/``.``, or a program runner)."""
+    from .argv_floor_self import (
+        _SELF_FLOOR_NAME_HINT_RE,
+        _SELF_FLOOR_QUOTE_JUNK_RE,
+        _shell_join_continuations,
+    )
+    from .argv_rules import _WRAPPERS
+    from .readonly_bash import _PROGRAM_RUNNERS
     from .shell_commands import read_commands
+    from .shell_normalizer_programs import _NESTED_SHELL_PROGRAMS, _NESTED_SHELL_VERBS
 
-    lower = text.lower()
-    if _any_decorated_heredoc_tag(lower) or any(
-        "<<" in line and line.endswith("\\") for line in text.split("\n")
-    ):
-        return None
-    commands = read_commands(text, heredocs=True)
-    docs = sorted((d.start, d.end) for c in commands for d in c.heredocs)
-    outside, pos = [], 0
-    for start, end in docs:
-        outside.append(text[pos:start])
-        pos = max(pos, end)
-    outside.append(text[pos:])
-    rest = "".join(outside)
-    if not docs or any(ch in rest for ch in "|(){}`") or "&" in rest.replace("&&", ""):
-        return None
-    view = text
-    for cmd in commands:
-        argv = [w.raw for w in cmd.argv]
-        if not argv:
+    reader = _resolver()("shell_normalizer")
+    outside = reader._heredoc_body_quotes_literal(text)
+    if not _quote_walk_closes(outside):
+        return True
+    # Cheapest first: (b) is one regex, (c) one read, (a) a full tokenization.
+    joined = _shell_join_continuations(text.lower())
+    if _SELF_FLOOR_NAME_HINT_RE.search(_SELF_FLOOR_QUOTE_JUNK_RE.sub("", joined)):
+        return True
+    runners = _NESTED_SHELL_PROGRAMS | _NESTED_SHELL_VERBS | _PROGRAM_RUNNERS | set(_WRAPPERS)
+    for cmd in read_commands(text, heredocs=True):
+        words = [w.raw for w in cmd.argv]
+        while words and _SHELL_ASSIGN_RE.match(words[0]):
+            words = words[1:]
+        if not words:
             continue
-        if cmd.heredocs:
-            if not all(d.quoted and d.tail >= 0 for d in cmd.heredocs):
-                return None
-            if not _heredoc_write_target_ok(cmd):
-                return None
-            for d in cmd.heredocs:
-                view = (
-                    view[: d.start] + re.sub(r"[^\n]", " ", view[d.start : d.end]) + view[d.end :]
-                )
-            continue
-        start, end = cmd.steps[0].start, cmd.steps[-1].end
-        if not text[start:end].startswith(argv[0]):
-            return None  # an assignment or redirect before the program (GIT_DIR=x git add)
-        if _is_plain_cd(cmd, lower) or _git_add_of_plain_paths(argv):
-            continue
-        if not is_read_only_bash(text[start:end]):
-            return None
-    return view
+        head = words[0]
+        if "$" in head or "`" in head:
+            return True
+        if head.replace("\\", "/").rsplit("/", 1)[-1].lower() in runners:
+            return True
+    tokens = reader.normalize_shell_command(_naively_spaced(outside))
+    return any(
+        (match := _LOCAL_ASSIGN_RE.match(token)) is not None
+        and _is_computed_value(match.group(2))
+        and not _glued_value_is_benign(tokens, idx)
+        for idx, token in enumerate(tokens)
+    )
 
 
 def _naively_spaced(text: str) -> str:

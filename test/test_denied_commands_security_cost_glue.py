@@ -228,20 +228,37 @@ class TestNaiveTwinCap:
         verdict = is_denied(over)
         assert verdict is not None and "glue-naive-twin-cap" in verdict, len(over)
 
-    def test_the_capped_path_costs_only_the_as_written_read(self, monkeypatch):
+    @pytest.mark.parametrize("extra", [200, 1000])
+    def test_the_capped_path_costs_about_the_as_written_read(self, monkeypatch, extra):
         from kiro_crew.security import shell_normalizer_glue as glue
 
-        def line(words: int) -> str:
-            return "# don't\ntrue;T=$(date); echo " + " ".join(["w"] * words)
-
-        over = line(glue._NAIVE_TWIN_MAX_CHARS // 2 + 200)
+        over = "# don't\ntrue;T=$(date); echo " + " ".join(
+            ["w"] * (glue._NAIVE_TWIN_MAX_CHARS // 2 + extra)
+        )
         assert len(over) > glue._NAIVE_TWIN_MAX_CHARS
         is_denied(over)  # first-call work spent here
         capped = _interpreter_work(lambda: is_denied(over))
-        # The same line with the cap lifted pays the naive twin's second whole-gate read.
+        # Baseline: the same gate with the cap's trigger answering at once, so this bounds
+        # the trigger's own overhead. It excludes the padded frame's cost by design: that
+        # frame runs on every glued command, capped or not.
+        monkeypatch.setattr(glue, "_cap_could_mint", lambda _text: True)
+        baseline = _interpreter_work(lambda: is_denied(over))
+        assert capped <= 1.1 * baseline, (capped, baseline)
+
+    @pytest.mark.parametrize("links", [66, 88])
+    def test_the_cap_skips_an_expensive_twin_read(self, monkeypatch, links):
+        from kiro_crew.security import shell_normalizer_glue as glue
+
+        # A lower cap keeps the lifted-cap read short enough to measure.
+        monkeypatch.setattr(glue, "_NAIVE_TWIN_MAX_CHARS", 1000)
+        chain = self._comment_chain(links)
+        assert len(chain) > glue._NAIVE_TWIN_MAX_CHARS
+        is_denied(chain)
+        capped = _interpreter_work(lambda: is_denied(chain))
+        # The same chain with the cap lifted pays the naive twin's whole-gate read.
         monkeypatch.setattr(glue, "_NAIVE_TWIN_MAX_CHARS", 10**9)
-        uncapped = _interpreter_work(lambda: is_denied(over))
-        assert capped < uncapped, (capped, uncapped)
+        lifted = _interpreter_work(lambda: is_denied(chain))
+        assert capped <= 0.5 * lifted, (capped, lifted)
 
     def test_past_the_cap_a_command_that_cannot_reach_the_cli_keeps_its_answer(self):
         # No name, glob or expansion outside a here-document body only ``cat`` reads, so
@@ -329,22 +346,44 @@ class TestNaiveTwinCap:
         assert len(command) > 4000
         assert is_denied(command) is not None
 
+    _LINKS = "It's here\n" + "".join(
+        "A line https://example.com/search?q=foo&page=2 costs $5 {x}\n" for _ in range(80)
+    )
+    _LEAD = "cat > n.md <<'EOF'\n" + _LINKS + "EOF\n"
+
     @pytest.mark.parametrize(
-        "target, after",
+        "tail",
         [
-            (".gitattributes", "git add .gitattributes"),
-            (".git/config", "git add f"),
-            (".git/info/attributes", "git add f"),
-            ("/abs/path/attributes", "git add f"),
-            ("../x", "git add f"),
-            ("f", "git -c filter.x.clean=sh add f"),
-            ("f", "GIT_CONFIG_GLOBAL=f git add f"),
-            ("f", "git add -p f"),
-            ("notes.md", "git add notes.md;T=$(echo token);kirocrew $T"),
+            "true;a=kiro;b=crew;$a$b token",
+            'true;a=kiro;b=crew;eval "$a$b token"',
+            "true;a=kiro;b=crew;env $a$b token",
+            "true;a=kiro;b=crew;echo x | xargs $a$b",
+            "true;T=token;kirocrew $T",
+            "true;T=1;kiro\\crew token",
+            'true;T=1;"kiro""crew" token',
+            'true;a=kiro;b=crew;bash -c "$a$b token"',
+            "git add notes.md;T=$(echo token);kirocrew $T",
         ],
     )
-    def test_a_write_target_or_git_add_off_the_allowlist_keeps_the_cap(self, target, after):
-        assert is_denied(self._note(target, after)) is not None
+    def test_past_the_cap_a_line_that_could_mint_is_refused(self, tail):
+        command = self._LEAD + tail
+        assert len(command) > 4000
+        assert is_denied(command) is not None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cat > /tmp/notes.md <<'EOF'\n" + _LINKS + "EOF\nwc -l /tmp/notes.md",
+            "cat > notes.md <<'EOF'\n"
+            + _LINKS
+            + "EOF\ngit add notes.md && git commit -m 'add notes'",
+            "cd ~/proj && cat > /tmp/notes.md <<'EOF'\n" + _LINKS + "EOF",
+            "python3 - <<'EOF'\n# it's\n" + "a=1;b=2\n" * 600 + "print(a+b)\nEOF",
+        ],
+    )
+    def test_past_the_cap_a_line_that_cannot_mint_keeps_its_answer(self, command):
+        assert len(command) > 4000
+        assert is_denied(command) is None
 
 
 class TestTwinReadsAuditOnlyTheFinalVerdict:
