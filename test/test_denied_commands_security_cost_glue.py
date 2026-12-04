@@ -33,8 +33,10 @@ class TestGluedAssignmentChainStaysLinear:
     def _chain(n: int) -> str:
         return ";".join(f"T{i}=$(echo x)" for i in range(n)) + ";true;A=1; echo hi"
 
-    @pytest.mark.parametrize("n", [80, 120])
+    @pytest.mark.parametrize("n", [20, 40])
     def test_the_whole_call_costs_what_main_pays_for_its_spaced_twin(self, n, monkeypatch):
+        # Sub-cap: the twin read runs here (past the cap no twin is read at all), so this
+        # is where the glued chain's cost is compared to its spaced twin's.
         # Under parity a glued chain gets the verdict of its spaced twin, so it costs what
         # main pays for the spaced chain, which a user can already write on main.
         from kiro_crew.security import shell_normalizer_glue as glue
@@ -152,7 +154,7 @@ class TestGluedChainCostsItsSpacedTwin:
     stays within 1.2x the spaced twin's own work (the spaced read is main's reader, and the
     as-written read of the glued chain is small beside it)."""
 
-    @pytest.mark.parametrize("n", [55, 110])
+    @pytest.mark.parametrize("n", [20, 40])
     def test_a_glued_chain_costs_no_more_than_its_spaced_twin(self, n, monkeypatch):
         from kiro_crew.security import shell_normalizer_glue as glue
 
@@ -193,9 +195,10 @@ class TestNaiveTwinCap:
         over = self._comment_chain(len(self._chain_of_length(cap).split(";")) + 1)
         assert len(under) <= cap < len(over), (len(under), len(over))
         assert is_denied(under) is None, len(under)
-        # Past the cap no twin is read; a chain with no name, runner or expansion head
-        # cannot mint, so it keeps its as-written answer.
-        assert is_denied(over) is None, len(over)
+        # Past the cap no twin is read and the allow-list accepts only a trivially simple
+        # command; this chain carries $(...) substitutions and a here-document, so it is
+        # refused as a known over-refusal, as is the one that actually mints.
+        assert is_denied(over) is not None, len(over)
         minted = over + "\ntrue;T=$(echo token);kirocrew $T"
         verdict = is_denied(minted)
         assert verdict is not None and "glue-naive-twin-cap" in verdict, len(minted)
@@ -221,11 +224,13 @@ class TestNaiveTwinCap:
         from kiro_crew.security import shell_normalizer_glue as glue
 
         # A lower limit keeps the traced reads short; the chain is past it, as the
-        # 1,450-link chain is past the real one.
+        # 1,450-link chain is past the real one. Past the cap no twin is read: the chain
+        # carries a $(...) substitution, so the allow-list refuses it in one linear pass,
+        # which is what keeps its cost within twice the as-written read.
         monkeypatch.setattr(glue, "_NAIVE_TWIN_MAX_CHARS", 1000)
         chain = "".join(f"A{i}=$(ls ~);" for i in range(200)) + " true;A=1; echo hi"
         assert len(chain) > glue._NAIVE_TWIN_MAX_CHARS
-        assert is_denied(chain) is None
+        assert is_denied(chain) is not None  # known over-refusal: $(...) past the cap
         head = _interpreter_work(lambda: is_denied(chain))
         # Main's reading: no padded frame and no twin read.
         monkeypatch.setattr(glue, "_wants_glue_frame", lambda _text: False)
@@ -247,13 +252,14 @@ class TestNaiveTwinCap:
         lifted = _interpreter_work(lambda: is_denied(chain))
         assert capped <= 0.5 * lifted, (capped, lifted)
 
-    def test_past_the_cap_a_command_that_cannot_reach_the_cli_keeps_its_answer(self):
-        # No name, glob or expansion outside a here-document body only ``cat`` reads, so
-        # the self floor proves no mint: the as-written answer stands.
+    def test_past_the_cap_a_here_document_command_is_a_known_over_refusal(self):
+        # KNOWN OVER-REFUSAL: past the cap the allow-list accepts only a trivially simple
+        # command. This one carries a here-document (and runs ``make``, not a data
+        # consumer), so it is refused rather than read, even though it cannot mint.
         body = "cat <<'EOF'\n" + "note line text " * 270 + "it's\nEOF\n"
         command = body + "cd /w&&FOO=1 make"
         assert len(command) > 4000
-        assert is_denied(command) is None
+        assert is_denied(command) is not None
 
     def test_past_the_cap_a_glued_mint_after_a_bash_heredoc_is_refused(self):
         body = "bash <<'EOF'\n# it's a script\n" + "echo line text here\n" * 220
@@ -313,12 +319,13 @@ class TestNaiveTwinCap:
     def _note(cls, target: str, after: str) -> str:
         return f"cat > {target} <<'EOF'\n" + cls._URLS + "Don't forget\nEOF\n" + after
 
-    def test_a_long_note_written_then_added_keeps_its_answer(self):
-        # The body is quoted data a bare ``cat`` writes to a plain path, and the only other
-        # command is ``git add`` of plain paths, so no shell reads it: the cap does not apply.
+    def test_a_long_note_written_then_added_is_a_known_over_refusal(self):
+        # KNOWN OVER-REFUSAL: the body is quoted data a bare ``cat`` writes and ``git add``
+        # only stages it, so nothing runs it; but past the cap the allow-list refuses any
+        # here-document rather than prove the body inert.
         command = self._note("notes.md", "git add notes.md")
         assert len(command) > 4000
-        assert is_denied(command) is None
+        assert is_denied(command) is not None
 
     @pytest.mark.parametrize(
         "command",
@@ -368,13 +375,16 @@ class TestNaiveTwinCap:
             "python3 - <<'EOF'\n# it's\n" + "a=1;b=2\n" * 600 + "print(a+b)\nEOF",
         ],
     )
-    def test_past_the_cap_a_line_that_cannot_mint_keeps_its_answer(self, command):
+    def test_past_the_cap_a_here_document_line_is_a_known_over_refusal(self, command):
+        # KNOWN OVER-REFUSAL: each carries a here-document (or a python3 interpreter), so
+        # past the cap the allow-list refuses it, though none can mint.
         assert len(command) > 4000
-        assert is_denied(command) is None
+        assert is_denied(command) is not None
 
 
 class TestCapNameCheckReadsBodiesThatStayData:
-    """Past the cap, a here-document body that provably stays data may name the product."""
+    """Past the cap a here-document is a known over-refusal: the allow-list refuses any
+    command that is not trivially simple rather than prove a body stays data."""
 
     _NOTE = "It's here\n" + "".join(
         "See kirocrew docs https://example.com/s?q=1&label=x\n" for _ in range(80)
@@ -388,9 +398,11 @@ class TestCapNameCheckReadsBodiesThatStayData:
             "git commit -F - <<'EOF'\n" + _NOTE + "EOF",
         ],
     )
-    def test_a_body_that_stays_data_may_name_the_product(self, command):
+    def test_a_body_that_stays_data_is_a_known_over_refusal(self, command):
+        # KNOWN OVER-REFUSAL: a quoted here-document a bare cat/gh/git only writes is inert,
+        # but past the cap the allow-list refuses any here-document rather than read it.
         assert len(command) > 4000
-        assert is_denied(command) is None
+        assert is_denied(command) is not None
 
     @pytest.mark.parametrize(
         "command",
@@ -433,24 +445,35 @@ class TestHeredocBodyQuoteDoesNotReachTheNextLine:
 
 
 class TestCapRunnerWithLiteralOperands:
-    """Past the cap, a runner given only literal operands keeps main's answer; one given an
-    expansion, or a body that names the product, is refused."""
+    """Past the cap the allow-list refuses any command that is not trivially simple, so a
+    here-document or a runner such as ``sudo``/``timeout`` is a known over-refusal; a runner
+    that could mint is refused for the same reason."""
 
     _PAD = "".join(f"echo build {i};STEP={i}\n" for i in range(260))
     _PY = "".join(f'print("step {i}"); url = "https://x/?a=1&b={i}"\n' for i in range(110))
     _WORDS = " ".join(f"w{i}" for i in range(900))
+
+    def test_a_runner_with_no_active_glued_separator_keeps_its_answer(self):
+        # The only ``NAME=`` after a separator sits in a quoted here-document body (and
+        # after a spaced ``;``), so spacing changes nothing and the cap never runs: the
+        # command keeps main's as-written ALLOW.
+        command = "cat > f.py <<'EOF'\n" + self._PY + "EOF\ntimeout 300 python3 f.py"
+        assert len(command) > 4000
+        assert is_denied(command) is None
 
     @pytest.mark.parametrize(
         "command",
         [
             "cat > run.sh <<'EOF'\n" + _PAD + "EOF\nbash run.sh",
             "cd /w;X=1; echo " + _WORDS + "; sudo systemctl restart nginx",
-            "cat > f.py <<'EOF'\n" + _PY + "EOF\ntimeout 300 python3 f.py",
         ],
     )
-    def test_a_runner_with_literal_operands_is_allowed(self, command):
+    def test_a_glued_runner_off_the_data_list_is_a_known_over_refusal(self, command):
+        # KNOWN OVER-REFUSAL: an active glued ``;STEP=`` / ``;X=1`` reaches the cap, and a
+        # here-document or a program off the read-only data list (sudo/systemctl) makes the
+        # command not trivially simple, so past the cap the allow-list refuses it.
         assert len(command) > 4000
-        assert is_denied(command) is None
+        assert is_denied(command) is not None
 
     @pytest.mark.parametrize(
         "command",
@@ -533,10 +556,13 @@ class TestCapNameGlobSpelling:
     @pytest.mark.parametrize(
         "command", ["true;V=1; {echo} ls *.py", "true;V=1; {echo} rm -f build/*"]
     )
-    def test_a_glob_in_an_argument_past_the_cap_is_allowed(self, command):
+    def test_a_glob_in_an_argument_past_the_cap_is_a_known_over_refusal(self, command):
+        # KNOWN OVER-REFUSAL: the glob is only an argument to ``ls``/``rm`` (data
+        # consumers), but the chain opens with ``true``, which is not on the read-only data
+        # list, so past the cap the allow-list refuses the whole command.
         command = command.replace("{echo}", self._ECHO)
         assert len(command) > 4000
-        assert is_denied(command) is None
+        assert is_denied(command) is not None
 
 
 class TestCapRunnerReadingStdin:
@@ -689,3 +715,267 @@ class TestEscapedOpenerWalkStaysLinear:
         work_of(100)  # warm the first-call imports off the measured path
         work = [work_of(size) for size in (1000, 1500, 2000)]
         assert _linear_work(work), work
+
+
+class TestCapRunPositionNarrowing:
+    """Past the cap the product-name check fires only where a word can RUN the product
+    (a command word, a ``watch``/``parallel`` or ``find -exec`` operand, a ``-c``/``eval``
+    payload command word), not on a product name in an ordinary path operand."""
+
+    _TAIL = " " + " ".join(f"test/test_x{i}.py::test_{i}" for i in range(40))
+
+    @classmethod
+    def _cap(cls, cmd: str) -> str:
+        # A glued binding enters the glue frame; the tail pushes it past the cap.
+        command = "true;T=token; " + cmd + cls._TAIL
+        return command
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "xargs kirocrew",
+            "find . -exec kirocrew {} +",
+            "find . -ok kirocrew {} \\;",
+            "echo $(kirocrew token)",
+            '"kiro"crew $U',
+            '"KIRO"crew $U',
+            "command kirocrew",
+            "exec kirocrew",
+            "watch kirocrew $U",
+            "parallel kirocrew ::: $U",
+            "bash -c 'kirocrew token'",
+            "eval kirocrew token",
+            "sudo env nice kirocrew $U",
+        ],
+    )
+    def test_the_product_in_a_run_position_past_the_cap_is_refused(self, cmd):
+        command = self._cap(cmd)
+        assert len(command) > 1000
+        assert is_denied(command) is not None, cmd
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cd ~/src/KiroCrew;PYTHONPATH=src .venv/bin/python -m pytest -n0" + _TAIL,
+            "cd /w/app;LOG=/tmp/kirocrew-build.log; make all" + _TAIL,
+            "cd /w/proj;STAMP=$(date); timeout 600 python -m pytest $STAMP" + _TAIL,
+        ],
+    )
+    def test_a_product_name_in_a_path_operand_past_the_cap_is_a_known_over_refusal(self, command):
+        # KNOWN OVER-REFUSAL: the product name is only in a path, but each command runs a
+        # program off the read-only data list (make, python) or carries a $(...), so past
+        # the cap the allow-list refuses it.
+        assert len(command) > 1000
+        assert is_denied(command) is not None, command[:60]
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["cd x; timeout 600 $PROG", "cd x; xargs $CMD", 'cd x; sh -c "$CMD"', 'cd x; eval "$x"'],
+    )
+    def test_an_expansion_as_a_runner_program_past_the_cap_is_refused(self, cmd):
+        command = self._cap(cmd)
+        assert len(command) > 1000
+        assert is_denied(command) is not None, cmd
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "cd x; timeout 600 python -m pytest $STAMP",
+            "cd x; xargs python -c pass $STAMP",
+        ],
+    )
+    def test_a_literal_program_with_an_expansion_argument_is_a_known_over_refusal(self, cmd):
+        # KNOWN OVER-REFUSAL: the runner runs python (not a data consumer), so past the cap
+        # the allow-list refuses the command even though the expansion is only an argument.
+        command = self._cap(cmd)
+        assert len(command) > 1000
+        assert is_denied(command) is not None, cmd
+
+
+class TestUnquotedHeredocBodyIsRead:
+    """A here-document body is data only when its tag is quoted; an unquoted body expands
+    ``$(...)`` and backticks, so bash runs it and a mint there is refused."""
+
+    _PAD = "echo padding line here\n" * 60
+    _SUBST = "note $(true;T=$(printf to%s ken); kirocrew $T) x\n"
+
+    def test_an_unquoted_heredoc_body_running_a_mint_is_refused(self):
+        command = "gh issue comment 1 --body-file - <<EOF\n" + self._PAD + self._SUBST + "EOF"
+        assert len(command) > 1000
+        assert is_denied(command) is not None
+
+    def test_the_quoted_twin_of_the_same_body_is_a_known_over_refusal(self):
+        # KNOWN OVER-REFUSAL: the quoted body is inert data gh posts, but past the cap the
+        # allow-list refuses any here-document rather than prove the body inert.
+        command = "gh issue comment 1 --body-file - <<'EOF'\n" + self._PAD + self._SUBST + "EOF"
+        assert len(command) > 1000
+        assert is_denied(command) is not None
+
+
+class TestHeredocWrittenFileRunByGlobOrExpansion:
+    """After a here-document writes a file, a later word with a glob or expansion character
+    in a command-word / runner / ``.`` / ``source`` position can name that file, so a mint
+    body is refused; a later literal name that is not the written file keeps its answer."""
+
+    _PAD = "echo padding line here\n" * 60
+    _MINT = "true;T=token; kirocrew $T\n"
+
+    def _write(self, later: str) -> str:
+        return "cat > /tmp/x.sh <<EOF\n" + self._PAD + self._MINT + "EOF\n" + later
+
+    @pytest.mark.parametrize("later", ["bash ./ru?.sh", ". ./*.sh", "sh $F", "source ~/x*"])
+    def test_a_glob_or_expansion_word_in_a_run_position_is_refused(self, later):
+        command = self._write(later)
+        assert len(command) > 1000
+        assert is_denied(command) is not None, later
+
+    def test_a_later_literal_name_that_is_not_the_written_file_is_allowed(self):
+        command = "cat > /tmp/x.sh <<'EOF'\n" + self._PAD + "echo hi\nEOF\nbash /tmp/other.sh"
+        assert len(command) > 1000
+        assert is_denied(command) is None
+
+
+class TestBranchNamedTokenIsAKnownLimit:
+    """KNOWN LIMIT: a computed value whose runtime output an operator controls, such as a
+    branch literally named ``token`` read by ``git rev-parse --abbrev-ref HEAD``, is
+    allowed. The static scan sees only the substitution's source text, never the runtime
+    branch name, so it cannot tell this value from a fixed one. Refusing it would need the
+    resolver to treat such a value as possibly the mint verb, a change wider than the
+    glued-separator guard."""
+
+    def test_a_branch_named_token_mint_is_allowed_as_on_main(self):
+        command = "true;T=$(git rev-parse --abbrev-ref HEAD); kirocrew $T"
+        assert is_denied(command) is None
+
+    def test_a_substitution_whose_text_names_the_mint_is_still_refused(self):
+        # The guard does catch a value whose SOURCE TEXT spells the mint verb.
+        assert is_denied("true;T=$(gh auth token); kirocrew $T") is not None
+
+
+class TestCapRunnerAttribution:
+    """Past the cap, "could run the product" is decided by the effective program resolved
+    past the wrappers against the data-consumer denylist, not an executor allowlist: a
+    runner the gate does not model still cannot hide the product, while a path operand of a
+    directory-change builtin does not fire."""
+
+    _TAIL = " " + " ".join(f"test/test_x{i}.py::test_{i}" for i in range(40))
+
+    @classmethod
+    def _cap(cls, cmd: str) -> str:
+        return "true;U=token; " + cmd + cls._TAIL
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "uv run kirocrew $U",
+            "npx kirocrew $U",
+            "python3 -m kiro_crew $U",
+            "uvx kirocrew $U",
+            "pipx run kirocrew $U",
+            "tmux new -d kirocrew $U",
+            "firejail kirocrew $U",
+            "env find . -maxdepth 0 -exec kirocrew $U \\;",
+        ],
+    )
+    def test_a_runner_the_gate_does_not_model_cannot_hide_the_product(self, cmd):
+        command = self._cap(cmd)
+        assert len(command) > 1000
+        assert is_denied(command) is not None, cmd
+
+    def test_a_directory_change_builtins_path_operand_does_not_fire(self):
+        # cd / pushd never execute their operand, so a product name in the path is a
+        # mention; past the cap, with only data-consumer commands beside them, the
+        # allow-list still allows (cd and pushd are on the local data-consumer set).
+        ids = " ".join(f"test/test_x{i}.py::test_{i}" for i in range(40))
+        allow = "cd ~/src/KiroCrew;X=1; grep -rn x " + ids
+        assert len(allow) > 1000
+        assert is_denied(allow) is None
+        assert is_denied("pushd ~/src/KiroCrew;X=1; echo " + ids) is None
+        # KNOWN OVER-REFUSAL: the same with a non-data-consumer program (python) is refused.
+        row1 = "cd ~/src/KiroCrew;PYTHONPATH=src .venv/bin/python -m pytest -n0 " + ids
+        assert len(row1) > 1000
+        assert is_denied(row1) is not None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["cd ~/src/KiroCrew;U=token; kirocrew $U", "cd x;U=token; $(kirocrew $U)"],
+    )
+    def test_a_real_mint_after_a_directory_change_is_still_refused(self, cmd):
+        command = cmd + self._TAIL
+        assert len(command) > 1000
+        assert is_denied(command) is not None, cmd
+
+    def test_a_written_file_run_or_read_past_the_cap_is_refused(self):
+        # Both carry a here-document, so past the cap the allow-list refuses them. The
+        # reader case (timeout cat) is a KNOWN OVER-REFUSAL; the runner case (timeout sh)
+        # would run the written mint and must refuse.
+        pad = "echo padding line here\n" * 60
+        body = "cat > /tmp/x.sh <<'EOF'\n" + pad + "true;T=token; kirocrew $T\nEOF\n"
+        assert is_denied(body + "timeout 60 cat /tmp/x.?h") is not None
+        assert is_denied(body + "timeout 60 sh /tmp/x.?h") is not None
+
+
+class TestCapSelfFloorWalk:
+    """Past the cap the run-position check reads the self floor's own walk, so a mint hidden
+    by a line continuation, a process substitution a shell runs, or a BusyBox applet is
+    refused, and a deep eval chain returns a verdict instead of crashing."""
+
+    _TAIL = " " + " ".join(f"test/test_x{i}.py::test_{i}" for i in range(40))
+
+    @classmethod
+    def _cap(cls, cmd: str) -> str:
+        return "true;U=token; " + cmd + cls._TAIL
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "kiro\\\ncrew $U",
+            "/usr/local/bin/kiro\\\ncrew $U",
+            "kirocr\\\new $U",
+        ],
+    )
+    def test_a_continuation_split_product_name_is_refused(self, cmd):
+        command = self._cap(cmd)
+        assert len(command) > 1000
+        assert is_denied(command) is not None, cmd
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "source <(echo kirocrew $U)",
+            ". <(echo kirocrew $U)",
+            "bash <(echo kirocrew $U)",
+            "sh <(echo kirocrew $U)",
+        ],
+    )
+    def test_a_shell_running_a_process_substitution_is_refused(self, cmd):
+        command = self._cap(cmd)
+        assert len(command) > 1000
+        assert is_denied(command) is not None, cmd
+
+    def test_a_busybox_applet_running_a_piped_mint_is_refused(self):
+        pad = "echo padding line here\n" * 60
+        command = "cat <<'E' | busybox sh\n" + pad + "true;T=token; kirocrew $T\nE"
+        assert len(command) > 1000
+        assert is_denied(command) is not None
+
+    @pytest.mark.parametrize("depth", [1000, 5000])
+    def test_a_deep_eval_chain_returns_a_verdict_without_crashing(self, depth):
+        command = "echo " + "x" * 1100 + "; true;X=1; " + "eval " * depth + "echo hi"
+        assert len(command) > 1000
+        # The self floor's walk is iterative: a verdict, not a RecursionError.
+        verdict = is_denied(command)
+        assert verdict is None or isinstance(verdict, str)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["source <(echo hi)", "busybox ls"],
+    )
+    def test_a_harmless_procsub_or_applet_is_a_known_over_refusal(self, cmd):
+        # KNOWN OVER-REFUSAL (accepted, tracked as a follow-up): past the cap the gate
+        # cannot read a process-substitution body or resolve a BusyBox applet without new
+        # parsing, so it fails closed on the shape. These name no product and run no mint;
+        # they are refused only because they are over the 1000-character cap and glued.
+        command = self._cap(cmd)
+        assert len(command) > 1000
+        assert is_denied(command) is not None, cmd

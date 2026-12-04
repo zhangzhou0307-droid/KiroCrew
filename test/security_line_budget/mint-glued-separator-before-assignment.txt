@@ -1,4 +1,4 @@
-+577
++483
 A control operator glued before an assignment (true;T=token; kirocrew $T) hid the
 assignment from the credential-mint resolver, because shlex keeps it in one token
 that does not begin with an assignment, so the glued line was allowed while its
@@ -7,8 +7,14 @@ the command's spaced twin through the whole gate, and, when the quoting cannot b
 proven (an apostrophe in a comment or here-document) or a quoted -c/eval payload
 carries a glued separator, its naive twin too, unless every assignment the spacing
 exposes is a strictly benign computed value. Past a length cap no twin is read: the
-command is refused only when shell_normalizer_glue._cap_could_mint finds, outside
-the here-document bodies and comments, the product name, a glob/brace/expansion in
-a command word, a runner given an expansion or reading its script from stdin, or a
-non-benign computed value. The new readers live in the sibling shell_normalizer_glue.py,
-which the deny gate loads lazily, so no server's module-listing budget grows.
+gate cannot judge the spaced spelling, so shell_normalizer_glue._cap_could_mint ALLOWS
+only a command the existing reader proves trivially simple and refuses everything else,
+failing closed on anything it cannot be sure of. Trivially simple means the quoting
+closes; no here-document, pipe, $(...), backtick or <( ) / >( ) process substitution;
+and every command's program, resolved past the wrappers by argv_rules._commands, is a
+read-only data consumer (shell_normalizer_programs._DATA_CONSUMER_PROGRAMS or the local
+cd/pushd), never eval/source/. or any other program. A richer command past the cap, even
+a safe one, is a known over-refusal rather than a risk: that keeps the check one linear
+pass and leaves no shape through which a mint can slip. The readers live in the sibling
+shell_normalizer_glue.py, which the deny gate loads lazily, so no server's module-listing
+budget grows.

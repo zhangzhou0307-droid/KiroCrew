@@ -15,7 +15,6 @@ from __future__ import annotations
 import re
 
 from .shell_normalizer_walk import (
-    _SHELL_ASSIGN_RE,
     _fold_line_continuations,
     _iter_shell_chars,
     _matching_close_backtick,
@@ -34,8 +33,10 @@ def _resolver():
 #: A value's substitution body is benign only when it is EXACTLY one of these whole
 #: commands. Each prints a fixed system value that the command text cannot steer to the
 #: mint verb ``token``: ``date``/``pwd``/``whoami``/``hostname``/``uname``/``nproc``/``id -u``
-#: report the clock, directory, user, host and CPU count; ``git rev-parse`` prints a commit
-#: id or ref. None takes an operand that becomes its output (unlike ``echo``/``date +FMT``/
+#: report the clock, directory, user, host and CPU count; ``git rev-parse HEAD`` prints the
+#: commit id and ``--show-toplevel`` the repo root path. A mutable ref whose text an operator
+#: controls is excluded: ``--abbrev-ref HEAD`` prints the current branch name, which can be a
+#: literal ``token``. None takes an operand that becomes its output (unlike ``echo``/``date +FMT``/
 #: ``basename``), and a verb alone is not enough: the WHOLE command must match. Any wrapper
 #: (``command``/``timeout``/``env``/``sudo``/``nice``) or any other value is UNKNOWN, and the
 #: caller then reads the twin rather than skipping it.
@@ -50,7 +51,6 @@ _BENIGN_VALUE_COMMANDS = frozenset(
         "id -u",
         "git rev-parse HEAD",
         "git rev-parse --show-toplevel",
-        "git rev-parse --abbrev-ref HEAD",
     }
 )
 
@@ -121,138 +121,44 @@ def _quote_walk_closes(text: str) -> bool:
     return state == 0
 
 
-_REDIRECT_OUT_RE = re.compile(r"1?(>>?)(.*)", re.S)
-
-
-def _literal_tmp_file(path: str) -> bool:
-    """A literal file path under ``/tmp/``: no ``..`` segment, no expansion, glob, quote
-    or backslash, and not ``/tmp`` itself or a directory."""
-    if not path.startswith("/tmp/") or path.endswith("/") or len(path) <= len("/tmp/"):
-        return False
-    if any(ch in path for ch in "$`*?[]{}~\\'\""):
-        return False
-    return ".." not in path.split("/")
-
-
-def _heredoc_stays_data(cmd: "object", text: str) -> bool:
-    """Whether the here-document bodies of *cmd* provably stay data: its owner is ``cat``,
-    ``tee``, ``gh ... --body-file -`` or ``git commit -F -``, and any file it writes is
-    a path not under ``.git``, ``~`` or ``/`` that the rest of *text* never names."""
-    argv = [w.raw for w in cmd.argv]  # type: ignore[attr-defined]
-    pairs = list(zip(argv, argv[1:]))
-    if not (
-        argv[:1] in (["cat"], ["tee"])
-        or (argv[:1] == ["gh"] and ("--body-file", "-") in pairs)
-        or (argv[:2] == ["git", "commit"] and ("-F", "-") in pairs)
-    ):
-        return False
-    paths = argv[1:] if argv[:1] == ["tee"] else []
-    for op, target in cmd.redirects:  # type: ignore[attr-defined]
-        match = None if op.raw.startswith("<") else _REDIRECT_OUT_RE.fullmatch(op.raw)
-        if match is not None:
-            paths.append(match.group(2) or (target.raw if target is not None else ""))
-    ends = [d.end for d in cmd.heredocs]  # type: ignore[attr-defined]
-    later = text[max([cmd.steps[-1].end, *ends]) :]  # type: ignore[attr-defined]
-    for path in paths:
-        if not path or (path.startswith((".git", "~", "/", "$")) and not _literal_tmp_file(path)):
-            return False
-        for name in {path, path.rsplit("/", 1)[-1]}:
-            if re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", later):
-                return False
-    return True
+#: The programs the past-cap allow-list accepts: the shared read-only data consumers the
+#: r16o26 rebuild used (:data:`shell_normalizer_programs._DATA_CONSUMER_PROGRAMS`) plus the
+#: local directory-change builtins, which take a path they never execute. A program off this
+#: list could run something, so past the cap a command that invokes it is refused.
+_GLUE_DATA_CONSUMERS = frozenset({"cd", "pushd"})
 
 
 def _cap_could_mint(text: str) -> bool:
-    """Whether a command past the twin-read cap must be refused: true when spacing its
-    separators could let it mint. That is when the text outside its here-document
-    bodies and comments leaves a quote open, the de-quoted text names the product (a
-    body that may run is read too), or a command, a substitution's included, puts an
-    expansion in its command word or runs its arguments (a nested shell,
-    ``eval``/``source``/``.``, or a program runner). A computed value alone does not:
-    to mint it needs one of those."""
-    from .argv_floor_self import (
-        _SELF_FLOOR_NAME_HINT_RE,
-        _SELF_FLOOR_QUOTE_JUNK_RE,
-        _shell_join_continuations,
-    )
-    from .argv_rules import _WRAPPERS
-    from .readonly_bash import _PROGRAM_RUNNERS
-    from .shell_commands import read_commands
-    from .shell_normalizer_programs import _NESTED_SHELL_PROGRAMS, _NESTED_SHELL_VERBS
+    """Whether a glued command past the twin-read cap must be refused. No twin is read past
+    the cap, so the gate cannot judge the spaced spelling; it therefore ALLOWS only a command
+    the existing reader proves trivially simple -- unable to run anything that could mint --
+    and refuses everything else, failing closed on anything it cannot be sure of.
+
+    Trivially simple means: the quoting closes; the text has no here-document, pipe,
+    ``$(...)``, backtick or ``<(``/``>(`` process substitution; and every command's program,
+    resolved past the wrappers by :func:`argv_rules._commands`, is a read-only data consumer
+    (:data:`shell_normalizer_programs._DATA_CONSUMER_PROGRAMS` or the local
+    :data:`_GLUE_DATA_CONSUMERS`), never ``eval``/``source``/``.`` or any other program. A
+    richer command may well be safe, but past the cap it is refused as a known over-refusal
+    rather than read: that keeps the check a single linear pass and leaves no way for a mint
+    to slip through a shape the reader does not model."""
+    from .argv_rules import _commands
+    from .readonly_bash import _HIDDEN_COMMAND_RE
+    from .shell_normalizer_programs import _DATA_CONSUMER_PROGRAMS, _NESTED_SHELL_VERBS
 
     reader = _resolver()("shell_normalizer")
-    outside = reader._heredoc_body_quotes_literal(text)
-    if not _quote_walk_closes(outside):
+    if not _quote_walk_closes(reader._heredoc_body_quotes_literal(text)):
         return True
-
-    def names_product(view: str) -> bool:
-        joined = _shell_join_continuations(view.lower())
-        return (
-            _SELF_FLOOR_NAME_HINT_RE.search(_SELF_FLOOR_QUOTE_JUNK_RE.sub("", joined)) is not None
-        )
-
-    # Cheapest first: (b) is one regex, (c) one read.
-    if names_product(outside):
-        return True
-    commands = read_commands(text, heredocs=True)
-    from .argv_floor_self import _SELF_FLOOR_MACHINERY_RE
-
-    for cmd in commands:
-        words = [w.raw for w in cmd.argv]
-        head_idx = 0
-        while head_idx < len(words) and _SHELL_ASSIGN_RE.match(words[head_idx]):
-            head_idx += 1
-        if head_idx < len(words) and _SELF_FLOOR_MACHINERY_RE.search(words[head_idx].lower()):
-            # A glob, brace or expansion in the command word can spell the product name the
-            # literal name check (b) misses (``kir?crew``, ``{kiro,}crew``); refuse past the
-            # cap, where no twin is read. An argument glob (``ls *.py``) is untouched.
+    if "<<" in text or _HIDDEN_COMMAND_RE.search(text) is not None:
+        return True  # a here-document, $(...), backtick, or <( ) / >( ) substitution
+    if any(step.active and step.char == "|" for step in _iter_shell_chars(text)):
+        return True  # a pipe can carry one command's output to an executor
+    allowed = _DATA_CONSUMER_PROGRAMS | _GLUE_DATA_CONSUMERS
+    for program, _args in _commands(text):
+        low = program.lower()
+        if low in _NESTED_SHELL_VERBS or low not in allowed:
             return True
-    for cmd in commands:
-        if cmd.heredocs and not _heredoc_stays_data(cmd, text):
-            if any(names_product(text[d.start : d.end]) for d in cmd.heredocs):
-                return True
-    runners = _NESTED_SHELL_PROGRAMS | _NESTED_SHELL_VERBS | _PROGRAM_RUNNERS | set(_WRAPPERS)
-    for cmd in commands:
-        words = [w.raw for w in cmd.argv]
-        while words and _SHELL_ASSIGN_RE.match(words[0]):
-            words = words[1:]
-        if not words:
-            continue
-        head = words[0]
-        if "$" in head or "`" in head:
-            return True
-        if head.replace("\\", "/").rsplit("/", 1)[-1].lower() in runners and any(
-            "$" in word or "`" in word for word in words[1:]
-        ):
-            return True
-        if _reads_script_from_stdin(words, own_body=bool(cmd.heredocs)):
-            return True
-        # A runner whose operands are all literal runs a named program or file: a name it
-        # could mint with is read by the name check, on the line or in the body that
-        # wrote the file.
     return False
-
-
-def _reads_script_from_stdin(words: "list[str]", *, own_body: bool = False) -> bool:
-    """Whether the command *words* run a shell or Python that reads its script from stdin:
-    past the wrappers ``argv_rules._program_args`` steps over, no script operand is left,
-    the operand is ``-``, or a shell is given ``-s``. A Python script that is the
-    command's own here-document (*own_body*) is read by the name check instead."""
-    from .argv_rules import _program_args
-    from .shell_normalizer_programs import _NESTED_SHELL_PROGRAMS, _PYTHON_PROGRAM_RE
-
-    found = _program_args(words)
-    if found is None:
-        return False
-    program, args = found
-    shell = program in _NESTED_SHELL_PROGRAMS
-    if not shell and (own_body or not _PYTHON_PROGRAM_RE.match(program)):
-        return False
-    options = [a for a in args if a.startswith("-") and a != "-"]
-    operands = [a for a in args if not a.startswith("-") or a == "-"]
-    if shell and any(o == "-s" or (o[1:2] != "-" and "s" in o[1:]) for o in options):
-        return True
-    return not operands or operands[0] == "-"
 
 
 def _payload_is_glued(text: str) -> bool:
