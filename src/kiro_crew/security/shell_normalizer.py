@@ -1435,6 +1435,66 @@ def _nested_shell_payloads(
 # ``${a[@]}`` / ``${a[*]}`` / ``$a[@]`` -- the whole array as separate words.
 
 
+def _line_plain_for_data_consumer_exemption(tokens: "list[str]", source: str) -> bool:
+    """Whether the data-consumer exemption may apply to *source* at all. The exemption
+    (``echo eval '<script>'`` prints, it does not run) is sound ONLY when the printed text can
+    reach nowhere a shell reads -- and stdout can be redirected from elsewhere on the line
+    (``exec >f; echo eval '<script>'; . f``), so the test is on the WHOLE line, fail closed:
+
+    - no redirect operator of any kind (``>`` ``>>`` ``<`` ``<>`` ``>&`` ``<&`` ``&>`` and the
+      fd forms all carry an active ``<`` or ``>``), no pipe (``|``), no process substitution,
+      no command substitution or backtick, and no ``( )`` / ``{ }`` grouping or function
+      definition -- every one of these shows up as an active ``< > | ( ) { }`` or backtick
+      character, so one quote-aware scan rejects them all; and
+    - no ``exec`` in command position (it can redirect the shell's own stdout for later
+      commands).
+
+    Anything else -- or anything the reader cannot place -- turns the exemption off, so only a
+    bare run of simple commands whose output goes to the terminal keeps it."""
+    for step in _iter_shell_chars(source):
+        if step.active and step.char in "<>|(){}`":
+            return False
+    return "exec" not in _argv_programs(tokens)
+
+
+def _glued_carrier_payloads(
+    tokens: "list[str]", carrier_raw: "list[str]", source: str, *, allow_join: bool, top_level: bool
+) -> "list[str]":
+    """The carrier payloads the glued-separator scan records for one frame: *carrier_raw* with
+    the data-consumer exemption applied by SKIPPING the exempt verb INDICES, not by payload
+    text. A nested-shell verb (``eval``/``source``/``.``) that is a data consumer's printed
+    argument (``echo eval '<script>'``) carries nothing a shell runs, so its payload drops;
+    but an identical string an EXECUTED verb carries in the same line
+    (``echo eval 'X' && eval 'X'``) must stay, which a text subtraction would wrongly remove.
+
+    The exemption applies ONLY on the TOP-LEVEL frame (a printed verb inside ``$( )``, a
+    backtick, ``eval`` or a ``-c`` string is not top level, so its own frame is not exempt) and
+    ONLY when :func:`_line_plain_for_data_consumer_exemption` holds for the whole line -- no
+    redirect, pipe, process substitution, ``exec``, grouping or function definition can carry
+    the printed text to a shell. When it does not hold, or no verb is exempt, *carrier_raw* is
+    returned unchanged. Otherwise the exempt verb tokens are replaced by ``:`` (a shell no-op
+    that carries no script) and :func:`_nested_shell_payloads` is re-run, which re-derives
+    exactly the carriers the executed verbs and every other source still produce -- this is the
+    reader shared with the self-protection floors, read here on a copy, so those floors (which
+    call it on the real tokens) are untouched."""
+    if not top_level or not _line_plain_for_data_consumer_exemption(tokens, source):
+        return carrier_raw
+    programs = _argv_programs(tokens)
+    disqualified = _data_consumer_command_disqualified(tokens)
+    exempt_indices = [
+        i
+        for i, token in enumerate(tokens)
+        if (_program_basename(token) in _NESTED_SHELL_VERBS or token in _NESTED_SHELL_VERBS)
+        and _data_consumer_exempt(i, token, programs, tokens, command_disqualified=disqualified)
+    ]
+    if not exempt_indices:
+        return carrier_raw
+    neutral = list(tokens)
+    for i in exempt_indices:
+        neutral[i] = ":"
+    return _nested_shell_payloads(neutral, allow_join=allow_join)
+
+
 def _shell_payload_walk(
     text_lower: str, *, literal_single_quotes: bool = True
 ) -> "list[tuple[str, list[str]]]":
@@ -1588,9 +1648,19 @@ def _shell_payload_walk_uncached(
         # ``_payload_is_glued`` traversal exactly; the redirect-hidden operand, xargs
         # rebuild and substitution bodies below are deliberately excluded.
         if carrier_raw:
-            carrier_children.setdefault(source, set()).update(
-                _decode_printf_escapes(payload) for payload in carrier_raw
+            # A nested-shell verb that is a data consumer's PRINTED argument
+            # (``echo eval '<script>'``) is not a carrier for the glued-separator scan: its
+            # output goes nowhere a shell reads. Dropped by verb INDEX here, at the
+            # glued-separator path's own carrier set, NOT in the shared
+            # ``_nested_shell_payloads`` -- the self-protection floors (ssh-self, git-tar, rm)
+            # read that extractor directly and must keep refusing the same shape.
+            recorded = _glued_carrier_payloads(
+                tokens, carrier_raw, source, allow_join=allow_join, top_level=source == text_lower
             )
+            if recorded:
+                carrier_children.setdefault(source, set()).update(
+                    _decode_printf_escapes(payload) for payload in recorded
+                )
         # A redirect before the ``-c`` operand hides the script from ``nested``, a chained
         # command an xargs pipeline's words from its rebuild; the reader imports this module.
         from .shell_commands import redirect_hidden_payloads, xargs_cut_rebuilds

@@ -1108,10 +1108,15 @@ class TestGluedSeparatorBeforeAssignment:
         padded. The glued spelling still takes its spaced spelling's verdict from main.
         """
         name, verb = self.NAME, self.VERB
-        # Main refuses the spaced spelling of these two (``#; T=...``, ``x; T=...`` in an
-        # unquoted body), so the glued spelling is refused too; harmless twins stay allowed.
-        assert security.is_denied(f"echo hi #;T={verb}; {name} $T") is not None
+        # A comment holds the whole glued tail: ``echo hi #;T=token; kirocrew $T`` runs only
+        # ``echo hi`` in every POSIX shell (``#`` after a space opens a comment to end of
+        # line), so nothing mints. The twin is read over the comment-stripped text, which has
+        # no mint, and main allows it too -- so this is ALLOW, not the conservative refusal an
+        # earlier head gave by reading the comment body as if it were code.
+        assert security.is_denied(f"echo hi #;T={verb}; {name} $T") is None
         assert security.is_denied(f"echo hi #;T=hello; {name} $T") is None
+        # A here-document body IS reachable as data, and its ``#`` is not comment-aware to the
+        # char walk, so the twin reads the raw body: an unquoted body's glued mint is refused.
         assert security.is_denied(f"cat <<E\nx;T={verb}; {name} $T\nE") is not None
         assert security.is_denied(f"cat <<E\nx;T=hello; {name} $T\nE") is None
         assert security.is_denied(f"cat <<'E'\nx;T={verb}; {name} $T\nE") is None

@@ -268,7 +268,12 @@ class TestNaiveTwinCap:
         verdict = is_denied(command)
         assert verdict is not None and "glue-naive-twin-cap" in verdict
 
-    _CAPPED = "# don't " + "x" * 3990 + '\ntrue;T=$(date); kirocrew chat -m "$T"'
+    # A glued command past the cap, long for a NON-comment reason (so _cap_text cannot shorten
+    # it): a $(...) substitution keeps _cap_could_mint from proving it trivially simple, and
+    # ``kirocrew`` is not a data consumer, so the cap refuses it without the twin read. (A
+    # command long only by a leading plain comment is stripped under the cap and read instead;
+    # see test_a_long_plain_comment_is_stripped_and_read.)
+    _CAPPED = 'true;T=$(date); kirocrew chat -m "$T" ' + "z" * 4000
 
     @staticmethod
     def _mint_pattern() -> str:
@@ -303,13 +308,17 @@ class TestNaiveTwinCap:
         verdict = is_denied(self._CAPPED, waived=waived)
         assert verdict is not None and "glue-naive-twin-cap" in verdict
 
-    def test_known_over_refusal_a_long_comment_then_a_glued_cli_call(self):
-        # Pinned over-refusal: a real glued assignment before a CLI call past the cap is
-        # refused without the naive read even when the assignment is harmless.
-        command = "# don't " + "x" * 3990 + '\ntrue;T=$(date); kirocrew chat -m "$T"'
-        assert len(command) > 4000
-        verdict = is_denied(command)
-        assert verdict is not None and "glue-naive-twin-cap" in verdict
+    def test_a_long_plain_comment_is_stripped_and_read(self):
+        # A command long ONLY by a leading comment whose lead-in is provably plain is stripped
+        # by _cap_text to under the cap and READ, not cap-refused: its benign ``kirocrew chat``
+        # tail is allowed (as on main), while the same shape with a real token mint tail is
+        # refused by the twin. The comment never buys a bypass -- the mint survives the strip.
+        benign = "# note " + "x" * 3990 + '\ntrue;T=$(date); kirocrew chat -m "$T"'
+        assert len(benign) > 4000
+        assert is_denied(benign) is None
+        mint = "# note " + "x" * 3990 + "\ntrue;T=token; kirocrew $T"
+        assert len(mint) > 4000
+        assert is_denied(mint) is not None
 
     _URLS = "".join("Its a doc line with a link https://x.example/?a=1&b=2\n" for _ in range(80))
     _PAD = "echo line text here\n" * 220
@@ -1188,16 +1197,44 @@ class TestProcessSubstitutionGluedSeparatorIsAKnownOverRefusal:
 
 
 class TestCapLengthIgnoresComments:
-    """The twin-read cap measures length with reader-identified ``#`` comments removed, so a
+    """The twin-read cap measures length with reader-identified ``#`` comments removed
+    (:func:`shell_normalizer_glue._cap_text`), and the twins are read over that same text, so a
     command padded past the cap only by a trailing comment is still read (its twin, not the
-    fail-closed cap refusal). A comment is data the twin read never expands. When the quote
-    walk cannot close the reader is unsure, so the raw length is used (fails toward the cap)."""
+    fail-closed cap refusal) and the second read cannot cost more than the cap. A comment is
+    data the twin read never expands. Comments are removed only when the char walk can place
+    them with certainty: when a ``<<``, a ``$(...)``/backtick/``<( )``/``>( )`` substitution, a
+    ``${...}``/``$(( ))``/``$[ ]`` or a backslash-escaped quote appears, or the quote walk
+    cannot close, the raw text is kept, so the twin reads the whole command and a ``#`` the
+    walk might misread inside a nested quote cannot strip a real mint out of the twin."""
 
     def test_a_comment_padded_glued_command_is_read_not_cap_refused(self):
         # Long only because of a trailing comment: under the cap once the comment is removed,
         # so the twin decides (ALLOW) instead of the cap refusing it.
         command = "echo ready;A=1; git status #" + "x" * 1000
         assert is_denied(command) is None
+
+    def test_a_quote_nesting_marker_keeps_the_twin_raw_and_catches_a_mint(self):
+        # A '#' whose comment status the char walk cannot judge -- because a construct nests a
+        # quote it does not model -- must not strip the glued mint out of the twin. Each of
+        # these runs ``kirocrew token`` in bash (the '#' sits inside the nested quote, not a
+        # comment), so the raw twin must be read and the command refused.
+        for command in (
+            'x="$(echo "a #b")";T=token;kirocrew $T',  # $( ) with nested double quotes
+            'x=`echo "a #b"`;T=token;kirocrew $T',  # backtick substitution
+            'diff <(echo "a #b") <(echo c);T=token;kirocrew $T',  # <( ) process substitution
+            'x="${y:-"a #b"}";T=token;kirocrew $T',  # ${ } parameter expansion
+            'x="$((1)) #";T=token;kirocrew $T',  # $(( )) arithmetic
+            'x="a \\" #b";T=token;kirocrew $T',  # backslash-escaped quote
+        ):
+            assert is_denied(command) is not None, command
+
+    def test_a_carriage_return_before_a_hash_is_not_a_comment(self):
+        # bash blanks are only space, tab and newline: a CR, VT or FF before a ``#`` leaves it
+        # inside the word, so ``echo x\\r#;T=token; kirocrew $T`` runs the mint. _cap_text must
+        # NOT strip from such a ``#``; the glued mint stays and is refused.
+        for sep in ("\r", "\x0b", "\x0c"):
+            cmd = "echo x" + sep + "#;T=token; kirocrew $T"
+            assert is_denied(cmd) is not None, repr(cmd)
 
     def test_a_comment_line_before_a_glued_mint_stays_refused(self):
         # The comment is only its own line; the glued mint on the next lines is still read and

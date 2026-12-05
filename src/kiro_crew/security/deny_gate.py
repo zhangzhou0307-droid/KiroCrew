@@ -1611,17 +1611,12 @@ def _judge_with_twins(
 
     if not (glue._wants_glue_frame(tool_name) or glue._wants_glue_frame(tool_name.lower())):
         return None
-    spaced = glue._spaced(tool_name)
-    if spaced == tool_name:
-        # Spacing would change nothing (no active glued separator to pad). Unless the
-        # quote walk cannot close or a glued payload hides a separator, the command
-        # already has its as-written verdict and no twin replaces it, even past the cap.
-        # ``_payload_is_glued`` is computed only here and in the sub-cap twin build below,
-        # never for a past-cap command with an active glued separator, so a long nested
-        # ``eval`` chain cannot stall the gate before the length cap decides it.
-        if glue._quote_walk_closes(tool_name) and not glue._payload_is_glued(tool_name):
+    base = glue._cap_text(tool_name)
+    spaced = glue._spaced(base)
+    if spaced == base:
+        if glue._quote_walk_closes(base) and not glue._payload_is_glued(base):
             return None
-    if glue._cap_length(tool_name) > glue._NAIVE_TWIN_MAX_CHARS:
+    if len(base) > glue._NAIVE_TWIN_MAX_CHARS:
         # A twin is read by the whole gate again; past this length that read costs
         # seconds (it outran the 25 s loop-stall watchdog at 19 KB), so no twin is read:
         # a command whose spacing could change its answer is refused (fails closed) and
@@ -1642,16 +1637,13 @@ def _judge_with_twins(
             held.append(("mark", ()))
         _emit_deny_event(tool_name, mint, tool_name.lower())
         return _NAIVE_TWIN_TOO_LONG
-    needs_naive = not glue._quote_walk_closes(tool_name) or glue._payload_is_glued(tool_name)
-    twins = [spaced] if spaced != tool_name else []
+    needs_naive = not glue._quote_walk_closes(base) or glue._payload_is_glued(base)
+    twins = [spaced] if spaced != base else []
     if needs_naive:
-        # The walk ends inside a quote it cannot close (an apostrophe in a comment or a
-        # here-document, say), or a quoted ``-c`` / ``eval`` payload has a glued separator
-        # the spaced twin leaves alone: also read the naive twin.
-        naive = glue._naively_spaced(tool_name)
-        if naive != tool_name and naive not in twins:
+        naive = glue._naively_spaced(base)
+        if naive != base and naive not in twins:
             twins.append(naive)
-    if glue._quote_walk_closes(tool_name) and glue._glued_values_all_benign(tool_name):
+    if glue._quote_walk_closes(base) and glue._glued_values_all_benign(base):
         # Every assignment glued to a separator is a benign computed value, so the twin
         # read would find no mint the as-written pass missed; keep its ALLOW verdict.
         return None

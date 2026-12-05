@@ -122,32 +122,64 @@ def _quote_walk_closes(text: str) -> bool:
 
 
 def _cap_length(text: str) -> int:
-    """The length measured against the twin-read cap, with reader-identified ``#`` comments
-    removed. A comment is data the twin read never expands, so a command padded past the cap
-    only by a trailing comment should still be read. The comment spans come from the reader's
-    own char walk and :func:`shell_normalizer._opens_comment`. When the quote walk cannot
-    close the reader cannot place the comments, so the raw length is used (fails toward the
-    cap, refusing)."""
-    if "<<" in text or not _quote_walk_closes(text):
-        # A here-document body is not comment-aware to the char walk, so a body line that
-        # starts with ``#`` would be miscounted as a removable comment and let a long
-        # twin-read escape the cap. When a ``<<`` is present (as in _cap_could_mint) or the
-        # quotes do not close, the reader cannot place the comments: use the raw length.
-        return len(text)
-    reader = _resolver()("shell_normalizer")
-    total = 0
-    in_comment = False
-    for step in _iter_shell_chars(text):
-        if in_comment:
-            if step.char == "\n":
-                in_comment = False
-                total += len(step.text)
+    """The length measured against the twin-read cap: the length of :func:`_cap_text`, which
+    removes reader-identified ``#`` comments only when the char walk can place them with
+    certainty. A command padded past the cap only by a trailing comment is still read, and the
+    twins read in :func:`deny_gate._judge_with_twins` are built from the same :func:`_cap_text`,
+    so the second read cannot exceed this bound."""
+    return len(_cap_text(text))
+
+
+#: Characters a ``#`` may be stripped as a comment opener only if EVERY character before it,
+#: from the start of the text, is one of these: letters, digits, whitespace and
+#: ``_ - . / : = , + @ % ; &``. Any other character before the ``#`` -- a quote, ``$``,
+#: backslash, backtick, ``( ) [ ] { } < > | * ? ! ~ ^`` and the like -- means the ``#`` may
+#: sit inside live code the shell runs (a ``$(...)``/``${...}`` body, a ``[[ =~ ( ) ]]`` or
+#: extglob group, a quoted string, a backslash-newline fold), so :func:`_cap_text` returns the
+#: raw text and strips nothing. This is an ALLOWLIST of plain lead-in, not a denylist of
+#: dangerous contexts: four rounds of denylisting contexts (``$(`` nesting, the fold, ``[[`` /
+#: extglob) each missed one more, so the rule is flipped to fail closed on anything it cannot
+#: prove plain, the same move the past-cap allow-list makes for long commands.
+_CAP_PLAIN_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" " \t\n" "_-./:=,+@%;&"
+)
+#: A ``#`` opens a comment only at a word boundary: the start of the text, or right after a
+#: bash blank (space, tab, newline) or ``;`` / ``&``. (All of these are also in
+#: :data:`_CAP_PLAIN_CHARS`.) ``\r``, ``\x0b`` and ``\x0c`` are NOT bash blanks, so a ``#``
+#: after one of them is part of the word, not a comment, and must not be stripped.
+_CAP_COMMENT_PRECEDERS = frozenset(" \t\n;&")
+
+
+def _cap_text(text: str) -> str:
+    """*text* with ``#`` comments removed, so a command padded past the cap only by a trailing
+    comment is still read and its twin reads the same bounded text. A ``#`` is stripped as a
+    comment only when (i) it opens a word -- at the start of the text or after a
+    :data:`_CAP_COMMENT_PRECEDERS` character -- AND (ii) every character before it, from the
+    start of the text, is in :data:`_CAP_PLAIN_CHARS`. Any non-plain character (a quote, ``$``,
+    backslash, backtick, bracket, ``|``, ``*`` ...) before a ``#`` means the ``#`` may be live
+    code -- inside a ``$(...)`` body, a ``[[ =~ ( ) ]]`` or extglob group, a quoted string, or
+    a backslash-newline fold -- so stripping stops and the raw tail is kept, failing toward the
+    cap (refusing). The comment's own characters stay part of the text before any LATER ``#``,
+    so a ``$`` or quote inside a stripped comment also stops all stripping after it."""
+    if not _quote_walk_closes(text):
+        return text
+    out: "list[str]" = []
+    prefix_plain = True
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "#" and prefix_plain and (i == 0 or text[i - 1] in _CAP_COMMENT_PRECEDERS):
+            while i < n and text[i] != "\n":
+                if text[i] not in _CAP_PLAIN_CHARS:
+                    prefix_plain = False
+                i += 1
             continue
-        if step.active and step.char == "#" and reader._opens_comment(text, step.offset):
-            in_comment = True
-            continue
-        total += len(step.text)
-    return total
+        out.append(ch)
+        if ch not in _CAP_PLAIN_CHARS:
+            prefix_plain = False
+        i += 1
+    return "".join(out)
 
 
 #: The programs the past-cap allow-list accepts: the shared read-only data consumers the
