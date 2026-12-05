@@ -10143,6 +10143,9 @@
       "sign_in_save_failed": "Impossible de terminer la configuration. Appuie sur « {{button}} » pour réessayer.",
       "continue_with_kiro": "Continuer avec Kiro",
       "continue_with_kiro_cli": "Continuer avec Kiro CLI"
+    },
+    "externalOpenFailed": {
+      "title": "Impossible d’ouvrir le navigateur"
     }
   },
   "hooks": {

@@ -55,6 +55,7 @@ const MessageActionLayer = lazy(() => import('./messageActions/MessageActionLaye
 // App-contributed link opening (`contributes.linkOpen`): click detection only; an
 // app's module loads when the user chooses to open a link in it.
 const LinkOpenLayer = lazy(() => import('./linkOpen/LinkOpenLayer'))
+const ExternalOpenFailedNotice = lazy(() => import('./components/ExternalOpenFailedNotice'))
 const SelectionActionLayer = lazy(() => import('./selectionActions/SelectionActionLayer'))
 // Lazy for the same reason: the crew work-item board is opened from a conductor
 // session or the Crew page, never at startup.
@@ -1046,6 +1047,7 @@ export default function App() {
           <Suspense fallback={null}><StartupModules /></Suspense>
           <Suspense fallback={null}><MessageActionLayer /></Suspense>
           <Suspense fallback={null}><LinkOpenLayer /></Suspense>
+          <Suspense fallback={null}><ExternalOpenFailedNotice /></Suspense>
           {/* The shell's own nav read owns the shared app list here. */}
           <Suspense fallback={null}><SelectionActionLayer readApps={false} /></Suspense>
           {/* Routed app pages render through this layer, so an app that is busy

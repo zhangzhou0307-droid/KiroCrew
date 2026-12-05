@@ -9729,6 +9729,9 @@
       "sign_in_save_failed": "无法完成设置。点“{{button}}”重试。",
       "continue_with_kiro": "使用 Kiro 继续",
       "continue_with_kiro_cli": "使用 Kiro CLI 继续"
+    },
+    "externalOpenFailed": {
+      "title": "无法打开浏览器"
     }
   },
   "hooks": {

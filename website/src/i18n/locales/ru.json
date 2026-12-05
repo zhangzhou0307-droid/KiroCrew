@@ -10350,6 +10350,9 @@
       "sign_in_save_failed": "Не удалось завершить настройку. Нажми «{{button}}», чтобы попробовать снова.",
       "continue_with_kiro": "Продолжить с Kiro",
       "continue_with_kiro_cli": "Продолжить с Kiro CLI"
+    },
+    "externalOpenFailed": {
+      "title": "Не удалось открыть браузер"
     }
   },
   "hooks": {

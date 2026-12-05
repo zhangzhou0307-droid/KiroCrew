@@ -35,6 +35,7 @@ const {
   createNavigationGuard,
   createRedirectGuard,
   createWindowOpenHandler,
+  sendOpenFailed,
 } = require("./external-scheme");
 const { sanitizeWindowState, captureWindowState } = require("./window-state");
 const { stepZoomFactor } = require("./zoom");
@@ -673,6 +674,7 @@ function createWindowLifecycle(options) {
       },
       rememberedEditorTargets,
       log: glog,
+      onOpenFailed: (url) => sendOpenFailed(view.webContents, url),
     });
     // An allowed same-origin window.open (the session pop-out) is a child window
     // Electron creates on its own. Give it, and each of its own children, the
