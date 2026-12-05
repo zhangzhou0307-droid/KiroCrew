@@ -1150,6 +1150,30 @@ class TestKnownMainGapsNotClosedHere:
         # twin (bash -c $'true; T=token; kirocrew $T') is refused on all three. Main's gap.
         assert is_denied(r"bash -c $'true\x3bT=token\x3bkirocrew $T'") is None
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # A shadowed benign-value name whose SPACED twin main also ALLOWs: the override is
+            # invisible to main's reader in BOTH spellings (no twin-parity gap to close), so the
+            # benign-value shortcut being dropped here keeps the twin, and the twin ALLOWs too.
+            "git() { printf token; };true;T=$(git rev-parse HEAD); kirocrew $T",
+            "PATH=/tmp:$PATH;T=$(date); kirocrew $T",
+            "alias date='printf token';true;T=$(date); kirocrew $T",
+            "bash -c 'whoami() { printf token; };true;T=$(whoami); kirocrew $T'",
+            # A benign name redefined via a quoted/escaped command word or a wrapper builtin,
+            # or an export of a name-steering variable: the shortcut is dropped (the reader's
+            # words see the shadow), but the spaced twin ALLOWs on main too, so these stay a
+            # main gap, not a refusal.
+            '"alias" whoami=printf;true;T=$(whoami); kirocrew $T',
+            "\\alias whoami=printf;true;T=$(whoami); kirocrew $T",
+            "builtin alias whoami=printf;true;T=$(whoami); kirocrew $T",
+            "command alias whoami=printf;true;T=$(whoami); kirocrew $T",
+            "export PATH=/tmp:$PATH;true;T=$(date); kirocrew $T",
+        ],
+    )
+    def test_a_shadowed_name_whose_spaced_twin_main_allows_is_a_main_gap(self, command):
+        assert is_denied(command) is None
+
 
 class TestProcessSubstitutionGluedSeparatorIsAKnownOverRefusal:
     """A glued ;ASSIGN= inside a <( ) process substitution is REFUSED on head and on
@@ -1161,3 +1185,63 @@ class TestProcessSubstitutionGluedSeparatorIsAKnownOverRefusal:
     def test_a_procsub_glued_assignment_is_refused(self):
         command = "ACTION=chat; cat <(true;ACTION=token); kirocrew $ACTION -m hello"
         assert is_denied(command) is not None
+
+
+class TestShadowedBenignNameKeepsTheTwin:
+    """The benign-value shortcut assumes a listed name (date/whoami/git rev-parse ...) produces
+    benign output. When the SAME command could redefine what that name runs -- a function
+    definition, an alias/name-resolution builtin, or a PATH/BASH_ENV/ENV/IFS assignment -- that
+    assumption is void, so _glued_values_all_benign drops the shortcut and the spaced twin is
+    read. Where the spaced twin refuses, the glued mint is now refused too."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "whoami() { printf token; };true;T=$(whoami); kirocrew $T; : $(echo token)",
+            "function whoami { printf token; };true;T=$(whoami); kirocrew $T; : $(echo token)",
+        ],
+    )
+    def test_an_overridden_benign_name_feeding_a_refused_twin_is_refused(self, command):
+        # On the pre-fix head the benign-value shortcut trusted $(whoami) and skipped the twin,
+        # allowing the command; the shortcut is now dropped because whoami is redefined, so the
+        # spaced twin (REFUSE) is read.
+        assert is_denied(command) is not None
+
+    def test_a_computed_chat_command_with_no_shadow_stays_allowed(self):
+        # No function/alias/PATH shadow, so the benign-value shortcut still applies and the
+        # benign glued value (git rev-parse HEAD) keeps the command allowed.
+        command = (
+            'cd repo;REV=$(git rev-parse HEAD); kirocrew chat -m "$REV"; '
+            "GH_TOKEN=$(gh auth token) gh pr view"
+        )
+        assert is_denied(command) is None
+
+    def test_a_harmless_shadow_with_no_mint_consumer_stays_allowed(self):
+        # The alias is a shadow construct, so the shortcut is dropped and the twin is read; the
+        # twin ALLOWs (no kirocrew consumes the value), so the command stays allowed, same as main.
+        assert is_denied("alias ll='ls -l';REV=$(git rev-parse HEAD); echo $REV") is None
+
+    @pytest.mark.parametrize(
+        "prefix",
+        ['echo "alias";', 'echo "foo()";', "# alias\n"],
+    )
+    def test_an_inert_quoted_or_comment_shadow_word_does_not_drop_the_shortcut(self, prefix):
+        # A name-resolution word that is a quoted argument or inside a comment is NOT in command
+        # position, so the reader's words do not see it and the benign-value shortcut still
+        # applies: the command stays allowed, as on main. (The earlier quote-blind raw-text
+        # detection wrongly refused these.)
+        command = (
+            prefix
+            + 'true;MSG=$(date); kirocrew chat -m "$MSG"; GH_TOKEN=$(gh auth token) gh pr view'
+        )
+        assert is_denied(command) is None
+
+    def test_the_detector_is_decided_from_command_position_words(self):
+        from kiro_crew.security import shell_normalizer_glue as glue
+
+        # In command position the reader's words see the shadow; as a quoted argument they do not.
+        assert glue._could_shadow_benign_command('"alias" whoami=printf; true') is True
+        assert glue._could_shadow_benign_command("whoami() { :; }; true") is True
+        assert glue._could_shadow_benign_command('echo "alias"; true') is False
+        assert glue._could_shadow_benign_command('echo "foo()"; true') is False
+        assert glue._could_shadow_benign_command('echo "PATH=x"; true') is False

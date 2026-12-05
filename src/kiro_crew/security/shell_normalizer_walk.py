@@ -325,16 +325,9 @@ def _is_message_flag_command(text: str) -> bool:
 
 
 def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
-    """The body text of each substitution in *text*; see :func:`_substitution_body_spans`."""
-    return [body for body, _proven in _substitution_body_spans(text, raw_source=raw_source)]
-
-
-def _substitution_body_spans(text: str, *, raw_source: bool = False) -> "list[tuple[str, bool]]":
-    """Return ``(body, proven)`` for each substitution, not the unrelated commands after
-    their closers. *proven* is False when the substitution never closed and the body is the
-    whole remainder -- a caller that recurses into bodies must NOT recurse into an unproven
-    one, which is the remainder it already holds (re-scanning it is quadratic and finds
-    nothing new).
+    """The body text of each substitution in *text*, not the unrelated commands after their
+    closers. A substitution that never closed yields the whole remainder as its body; the
+    close is tracked internally (``proven``) only to slice a closed body before its closer.
 
     Shared closers track quotes, nesting, comments and case arms; an unproven span
     yields the whole remainder. In *raw_source*, a message-flag command
@@ -388,7 +381,7 @@ def _substitution_body_spans(text: str, *, raw_source: bool = False) -> "list[tu
         if message_shaped
         else None
     )
-    bodies: list[tuple[str, bool]] = []
+    bodies: list[str] = []
     quote_at: "dict[int, tuple[int, bool]] | None" = None
     i = 0
     while i < len(text):
@@ -398,7 +391,7 @@ def _substitution_body_spans(text: str, *, raw_source: bool = False) -> "list[tu
         if text.startswith(("<(", ">(", "$("), i):
             quote_at = quote_at or _quote_states(text)
             end, proven = _matching_close_paren(text, i + 2, quote_at[i + 2])
-            bodies.append((text[i + 2 : end - 1] if proven else text[i + 2 :], proven))
+            bodies.append(text[i + 2 : end - 1] if proven else text[i + 2 :])
             i = end
             continue
         if text[i] == "`" and (live_openers is None or i in live_openers):
@@ -408,7 +401,7 @@ def _substitution_body_spans(text: str, *, raw_source: bool = False) -> "list[tu
                 # Inside backticks bash drops the backslash before ``\``, ``` and
                 # ``$`` before it runs the body, so ``\\`` + newline is a continuation.
                 body = _BACKTICK_BODY_ESCAPE_RE.sub(r"\1", body)
-            bodies.append((body, proven))
+            bodies.append(body)
             i = end
         else:
             i += 1

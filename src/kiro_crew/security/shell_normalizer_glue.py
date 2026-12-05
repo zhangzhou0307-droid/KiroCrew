@@ -195,9 +195,6 @@ def _naively_spaced(text: str) -> str:
     return re.sub(r"([;&|])(?=[^\s;&|])", r"\1 ", text)
 
 
-_RAW_ASSIGN_HEAD_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
-
-
 # Cheap, quote-blind prefilter: a run of ``;``/``&``/``|`` IMMEDIATELY followed by a
 # ``NAME=`` or ``NAME+=`` prefix. When it does not match there is no glued-assignment
 # shape and the parse below is skipped, so an ordinary command pays only one regex
@@ -214,14 +211,86 @@ _RAW_ASSIGN_HEAD_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
 _GLUED_ASSIGN_PREFILTER = re.compile(r"(?<![;&|])[;&|]+[A-Za-z_][A-Za-z0-9_]*\+?=")
 
 
+# Programs that redefine what a later name runs, so a listed name's output is no longer
+# assumably benign. Read from the reader's own command-position words (dequoted, with
+# ``builtin``/``command`` wrappers unwrapped), so a quoted ``echo "alias"`` argument is an
+# argument, not one of these. ``function`` is the keyword form of a function definition.
+_NAME_RES_BUILTINS = frozenset({"alias", "unalias", "enable", "hash", "builtin", "function"})
+#: Declaration builtins whose operand may steer name resolution (``export PATH=...``).
+_DECL_BUILTINS = frozenset({"export", "declare", "typeset", "readonly", "local"})
+_NAME_STEERING_VAR_RE = re.compile(r"\A(?:PATH|BASH_ENV|ENV|IFS)\+?=")
+#: A function definition (``name()`` / ``function name()``) or a bare name-steering
+#: assignment (``PATH=...``) at the START of a command segment. Checked only at a segment
+#: start (the reader splits segments on ACTIVE separators), so a quoted ``"foo()"`` or
+#: ``"PATH=x"`` sitting in an argument is not at a start and does not match.
+_FUNC_DEF_AT_START_RE = re.compile(r"\s*(?:function\s+)?[A-Za-z_][A-Za-z0-9_]*\s*\(\s*\)")
+_FUNC_KW_AT_START_RE = re.compile(r"\s*function\s+[A-Za-z_]")
+_NAME_STEERING_AT_START_RE = re.compile(r"\s*(?:PATH|BASH_ENV|ENV|IFS)\+?=")
+
+
+def _active_separator_segments(text: str) -> "list[str]":
+    """*text* split into command segments at each ACTIVE ``;``/``&``/``|``, using the
+    reader's own quote/escape-aware char walk (:func:`_iter_shell_chars`), so a separator
+    inside quotes stays within its segment. No new parser: the same walk ``_spaced`` uses."""
+    segments: "list[str]" = []
+    current: "list[str]" = []
+    for step in _iter_shell_chars(text):
+        if step.active and step.char in ";&|":
+            segments.append("".join(current))
+            current = []
+        else:
+            current.append(step.text)
+    segments.append("".join(current))
+    return segments
+
+
+def _could_shadow_benign_command(command: str) -> bool:
+    """True if *command* could change what a listed benign-value name runs, so the
+    benign-value shortcut must not trust that name's output and the twin read is kept.
+
+    Decided from the reader's WORDS: a name-resolution builtin or a ``function`` keyword in
+    command position, or a declaration builtin whose operand steers name resolution, come
+    from :func:`argv_rules._commands` (dequoted, wrappers unwrapped). A ``name()`` function
+    definition and a bare ``PATH=``/``BASH_ENV=``/``ENV=``/``IFS=`` assignment are matched
+    only at the START of a command segment (segments split on active separators by the
+    reader's char walk), so a quoted or argument ``"alias"`` / ``"foo()"`` / ``"PATH=x"`` is
+    not matched. The raw-text start match is the fallback the words do not settle; when the
+    quote walk cannot close, the reader is unsure and it fails CLOSED (keeps the twin)."""
+    from .argv_rules import _commands
+
+    folded = _fold_line_continuations(command)
+    for program, args in _commands(folded):
+        low = program.lower()
+        if low in _NAME_RES_BUILTINS:
+            return True
+        if low in _DECL_BUILTINS and any(_NAME_STEERING_VAR_RE.match(arg) for arg in args):
+            return True
+    if not _quote_walk_closes(folded):
+        return True  # the reader cannot place the quotes: fail closed
+    for segment in _active_separator_segments(folded):
+        if (
+            _FUNC_DEF_AT_START_RE.match(segment)
+            or _FUNC_KW_AT_START_RE.match(segment)
+            or _NAME_STEERING_AT_START_RE.match(segment)
+        ):
+            return True
+    return False
+
+
 def _glued_values_all_benign(command: str) -> bool:
     """True when *command* has at least one assignment glued to a separator (no space) and
     every such assignment's value is strictly benign (:func:`_value_is_benign`).
+
+    Returns False (keep the twin read) when the command could redefine what a listed name
+    runs (:func:`_could_shadow_benign_command`): a ``whoami() { printf token; }`` override
+    makes ``T=$(whoami)`` mint, so its output is not the benign value the name implies.
 
     Only these assignments are judged, because only they are the ones the twin read newly
     exposes: an assignment after a SPACED separator is already main's own spelling, and
     main's as-written reading (the first pass) covers it. So a benign glued value lets the
     twin read be skipped without re-judging the spaced parts."""
+    if _could_shadow_benign_command(command):
+        return False  # a redefined name's output is not the benign value it implies
     folded = _fold_line_continuations(command)
     seen = False
     for match in _GLUED_ASSIGN_PREFILTER.finditer(folded):
@@ -237,17 +306,6 @@ def _glued_values_all_benign(command: str) -> bool:
 
 
 # The separators bash runs in the SAME shell, so a later ``$VAR`` sees the assignment:
-# a ``;``-run, ``&&``, ``||`` and a bare ``&`` (background, but the next command runs in
-# this shell). A pipe (``|`` / ``|&``) puts the assignment in a SUBSHELL whose binding the
-# parent never sees, so it is excluded. (With ``shopt -s lastpipe`` set and job control
-# off bash runs the last pipe stage in this shell -- a measured residual, left as on main.)
-_SAME_SHELL_SEPARATORS = frozenset({"&&", "||", "&"})
-
-
-def _is_same_shell_separator(sep: str) -> bool:
-    return set(sep) == {";"} or sep in _SAME_SHELL_SEPARATORS
-
-
 def _has_glued_assignment(command: str) -> bool:
     """True if *command* carries a glued separator-then-assignment shape (quote-blind), so
     a command with no such shape costs only the as-written reading."""

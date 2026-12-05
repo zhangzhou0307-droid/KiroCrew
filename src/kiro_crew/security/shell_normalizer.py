@@ -132,7 +132,6 @@ from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for import
     _split_shell_words,
     _strip_redirect,
     _substitution_bodies,
-    _substitution_body_spans,
     _substitution_depth_delta,
     _substitution_program,
 )
