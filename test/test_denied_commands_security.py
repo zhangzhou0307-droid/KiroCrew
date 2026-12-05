@@ -278,6 +278,7 @@ class TestSelfProtectionFlagInterposition:
         "self-protection-cloud": "kirocrew {flags} cloud destroy",
         "self-protection-skills-authority-retire": "kirocrew {flags} skills authority-retire",
         "self-protection-cron-remove": "kirocrew {flags} cron remove job-1",
+        "self-protection-service-manager": "systemctl {flags} stop kirocrew",
     }
     _FLAGS = ("-v", "-vv", "--verbose", "--no-jail", "-v --no-jail")
 
@@ -435,6 +436,10 @@ class TestSelfProtectionFlagInterposition:
         "self-protection-cron-remove": ["cron", "remove"],
     }
 
+    # The ungated floor that reads a service manager, not the product CLI: its dressing,
+    # wrapper and option battery is test_denied_commands_security_stop_family.py.
+    _NOT_A_CLI_SUBCOMMAND = frozenset({"self-protection-service-manager"})
+
     @staticmethod
     def _dressings(words):
         """Shell spellings whose argv carries the plain flag/verb tokens.
@@ -530,7 +535,9 @@ class TestSelfProtectionFlagInterposition:
         """
         from kiro_crew import security
 
-        assert set(self._SUBCOMMANDS) == set(security._SELF_PROTECTION_UNGATED_FLOOR_IDS), (
+        assert set(self._SUBCOMMANDS) | self._NOT_A_CLI_SUBCOMMAND == set(
+            security._SELF_PROTECTION_UNGATED_FLOOR_IDS
+        ), (
             "every ungated kirocrew-subcommand floor must register its words in "
             "_SUBCOMMANDS (and every _SUBCOMMANDS entry must be an ungated floor), "
             "or the shell-dressing walks silently skip it"

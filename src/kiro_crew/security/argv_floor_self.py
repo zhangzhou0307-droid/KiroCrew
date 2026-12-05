@@ -1299,7 +1299,9 @@ _SELF_CLOUD_DESTRUCTIVE_VERBS: frozenset[str] = frozenset(
 )
 
 
-def _self_cli_operands(tokens: "list[str]", i: int, *, glued_words: bool) -> "list[str]":
+def _self_cli_operands(
+    tokens: "list[str]", i: int, *, glued_words: bool, keep_options: bool = False
+) -> "list[str]":
     """Non-flag operand words the product CLI at program index *i* receives, in order.
 
     A token that stays a ``-``/``--`` word after quote/redirect normalization is a
@@ -1315,6 +1317,8 @@ def _self_cli_operands(tokens: "list[str]", i: int, *, glued_words: bool) -> "li
     read as the operand the shell passes. Without it the whole token is skipped: the
     dequoted token cannot show whether a separator in its target was live
     (``status>x&&kirocrew restart``), so the floor matches either reading.
+
+    With *keep_options*, the ``-`` words are kept too, for a grammar that consumes values.
     """
     operands: "list[str]" = []
     depth = 0
@@ -1342,7 +1346,7 @@ def _self_cli_operands(tokens: "list[str]", i: int, *, glued_words: bool) -> "li
         # does for the program name.
         if operand.startswith("$") and not operand.startswith(("$(", "${")):
             operand = _decode_printf_escapes(operand[1:])
-        if operand and not operand.startswith("-"):
+        if operand and (keep_options or not operand.startswith("-")):
             operands.append(operand)
         depth += _substitution_depth_delta(later)
         if depth <= 0 and _ends_argv(later):
@@ -1842,6 +1846,24 @@ def _any_decorated_heredoc_tag(text_lower: str) -> bool:
     return False
 
 
+def _self_subcommand_frames(text_lower: str) -> "list[list[str]]":
+    """The argvs a self subcommand floor reads: the here-document data view, folded and not.
+
+    The blunt continuation fold keeps the self views fail-closed, but it strips the last
+    ``\\`` before a newline even in an even run, so a proved message value such as
+    ``"\\\\<newline>`kirocrew restart`"`` loses its LIVE backtick to a ``\\```. The
+    quote/escape walk in ``_substitution_bodies`` reads that backtick as the substitution
+    bash runs, so the un-folded frames are enumerated as well; more frames only add denials.
+    """
+    unfolded = _heredoc_data_view(text_lower)
+    view = _shell_join_continuations(unfolded)
+    frames = _self_token_frames(view)
+    if unfolded != view:
+        seen = {tuple(tokens) for tokens in frames}
+        frames = frames + [t for t in _self_token_frames(unfolded) if tuple(t) not in seen]
+    return frames
+
+
 def _matches_self_subcommand(text_lower: str, spec: "tuple[object, ...]") -> bool:
     """True if the product CLI is invoked with leading operand words *spec*.
 
@@ -1852,19 +1874,7 @@ def _matches_self_subcommand(text_lower: str, spec: "tuple[object, ...]") -> boo
     """
     if not _self_floor_can_fire(text_lower):
         return False
-    view = _shell_join_continuations(_heredoc_data_view(text_lower))
-    # The blunt continuation fold above keeps the self views fail-closed, but it
-    # strips the last ``\`` before a newline even in an even run, so a proved
-    # message value such as ``"\\<newline>`kirocrew restart`"`` loses its LIVE
-    # backtick to a ``\```. The quote/escape walk in ``_substitution_bodies`` reads
-    # that backtick as the substitution bash runs, so enumerate the un-folded frames
-    # as well; checking more frames only adds denials.
-    unfolded = _heredoc_data_view(text_lower)
-    frames = _self_token_frames(view)
-    if unfolded != view:
-        seen = {tuple(tokens) for tokens in frames}
-        frames = frames + [t for t in _self_token_frames(unfolded) if tuple(t) not in seen]
-    for tokens in frames:
+    for tokens in _self_subcommand_frames(text_lower):
         programs = _argv_programs(tokens)
         # Once per FRAME, not once per token, to keep the floor linear in token count.
         scan = _self_module_flag_scan(tokens)
