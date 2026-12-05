@@ -1187,6 +1187,43 @@ class TestProcessSubstitutionGluedSeparatorIsAKnownOverRefusal:
         assert is_denied(command) is not None
 
 
+class TestCapLengthIgnoresComments:
+    """The twin-read cap measures length with reader-identified ``#`` comments removed, so a
+    command padded past the cap only by a trailing comment is still read (its twin, not the
+    fail-closed cap refusal). A comment is data the twin read never expands. When the quote
+    walk cannot close the reader is unsure, so the raw length is used (fails toward the cap)."""
+
+    def test_a_comment_padded_glued_command_is_read_not_cap_refused(self):
+        # Long only because of a trailing comment: under the cap once the comment is removed,
+        # so the twin decides (ALLOW) instead of the cap refusing it.
+        command = "echo ready;A=1; git status #" + "x" * 1000
+        assert is_denied(command) is None
+
+    def test_a_comment_line_before_a_glued_mint_stays_refused(self):
+        # The comment is only its own line; the glued mint on the next lines is still read and
+        # refused. Stripping the comment for the cap length does not reach the mint.
+        for command in (
+            "# don't run this twice\ntrue;T=$(echo token)\nkirocrew $T",
+            "# it's fine\ntrue;T=$(echo token)\nkirocrew $T",
+        ):
+            assert is_denied(command) is not None, command
+
+    def test_a_comment_padded_chain_is_linear_in_the_comment_length(self):
+        # Removing the comment for the cap length is one char walk, so the work grows
+        # linearly with the comment length (a structural count, not wall-clock).
+        def command(n: int) -> str:
+            return "echo ready;A=1; git status #" + "x" * n
+
+        is_denied(command(500))  # first-call work spent here
+        work = []
+        for n in (1000, 2000, 3000):
+            text = command(n)
+            verdicts: "list[str | None]" = []
+            work.append(_interpreter_work(lambda: verdicts.append(is_denied(text))))
+            assert verdicts == [None], (n, verdicts)
+        assert _linear_work(work), work
+
+
 class TestShadowedBenignNameKeepsTheTwin:
     """The benign-value shortcut assumes a listed name (date/whoami/git rev-parse ...) produces
     benign output. When the SAME command could redefine what that name runs -- a function
@@ -1199,6 +1236,8 @@ class TestShadowedBenignNameKeepsTheTwin:
         [
             "whoami() { printf token; };true;T=$(whoami); kirocrew $T; : $(echo token)",
             "function whoami { printf token; };true;T=$(whoami); kirocrew $T; : $(echo token)",
+            # A same-shell code loader (eval/source/.) can define the override in this shell.
+            "eval 'date() { printf token; }';true;T=$(date); kirocrew $T; : $(echo token)",
         ],
     )
     def test_an_overridden_benign_name_feeding_a_refused_twin_is_refused(self, command):
@@ -1216,10 +1255,19 @@ class TestShadowedBenignNameKeepsTheTwin:
         )
         assert is_denied(command) is None
 
-    def test_a_harmless_shadow_with_no_mint_consumer_stays_allowed(self):
-        # The alias is a shadow construct, so the shortcut is dropped and the twin is read; the
-        # twin ALLOWs (no kirocrew consumes the value), so the command stays allowed, same as main.
-        assert is_denied("alias ll='ls -l';REV=$(git rev-parse HEAD); echo $REV") is None
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "alias ll='ls -l';REV=$(git rev-parse HEAD); echo $REV",
+            # A same-shell code loader is a shadow construct too, so the shortcut is dropped;
+            # with no kirocrew consumer the twin ALLOWs, so the command stays allowed as on main.
+            "eval 'echo hi';true;REV=$(git rev-parse HEAD); echo $REV",
+        ],
+    )
+    def test_a_harmless_shadow_with_no_mint_consumer_stays_allowed(self, command):
+        # The shadow construct drops the benign-value shortcut and the twin is read; the twin
+        # ALLOWs (nothing consumes the value as a mint verb), so the command stays allowed.
+        assert is_denied(command) is None
 
     @pytest.mark.parametrize(
         "prefix",

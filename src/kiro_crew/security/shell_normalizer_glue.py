@@ -121,6 +121,35 @@ def _quote_walk_closes(text: str) -> bool:
     return state == 0
 
 
+def _cap_length(text: str) -> int:
+    """The length measured against the twin-read cap, with reader-identified ``#`` comments
+    removed. A comment is data the twin read never expands, so a command padded past the cap
+    only by a trailing comment should still be read. The comment spans come from the reader's
+    own char walk and :func:`shell_normalizer._opens_comment`. When the quote walk cannot
+    close the reader cannot place the comments, so the raw length is used (fails toward the
+    cap, refusing)."""
+    if "<<" in text or not _quote_walk_closes(text):
+        # A here-document body is not comment-aware to the char walk, so a body line that
+        # starts with ``#`` would be miscounted as a removable comment and let a long
+        # twin-read escape the cap. When a ``<<`` is present (as in _cap_could_mint) or the
+        # quotes do not close, the reader cannot place the comments: use the raw length.
+        return len(text)
+    reader = _resolver()("shell_normalizer")
+    total = 0
+    in_comment = False
+    for step in _iter_shell_chars(text):
+        if in_comment:
+            if step.char == "\n":
+                in_comment = False
+                total += len(step.text)
+            continue
+        if step.active and step.char == "#" and reader._opens_comment(text, step.offset):
+            in_comment = True
+            continue
+        total += len(step.text)
+    return total
+
+
 #: The programs the past-cap allow-list accepts: the shared read-only data consumers the
 #: r16o26 rebuild used (:data:`shell_normalizer_programs._DATA_CONSUMER_PROGRAMS`) plus the
 #: local directory-change builtins, which take a path they never execute. A program off this
@@ -211,11 +240,16 @@ def _naively_spaced(text: str) -> str:
 _GLUED_ASSIGN_PREFILTER = re.compile(r"(?<![;&|])[;&|]+[A-Za-z_][A-Za-z0-9_]*\+?=")
 
 
-# Programs that redefine what a later name runs, so a listed name's output is no longer
-# assumably benign. Read from the reader's own command-position words (dequoted, with
+# Programs that redefine what a later name runs, which makes a listed name's output unsafe
+# to assume benign. Read from the reader's own command-position words (dequoted, with
 # ``builtin``/``command`` wrappers unwrapped), so a quoted ``echo "alias"`` argument is an
 # argument, not one of these. ``function`` is the keyword form of a function definition.
-_NAME_RES_BUILTINS = frozenset({"alias", "unalias", "enable", "hash", "builtin", "function"})
+_NAME_RES_BUILTINS = frozenset(
+    # name-resolution builtins and the ``function`` keyword, plus the same-shell code loaders
+    # (``eval``/``source``/``.``), which run code in this shell that can define a function or
+    # alias redefining a listed name (``eval 'date() { printf token; }'``).
+    {"alias", "unalias", "enable", "hash", "builtin", "function", "eval", "source", "."}
+)
 #: Declaration builtins whose operand may steer name resolution (``export PATH=...``).
 _DECL_BUILTINS = frozenset({"export", "declare", "typeset", "readonly", "local"})
 _NAME_STEERING_VAR_RE = re.compile(r"\A(?:PATH|BASH_ENV|ENV|IFS)\+?=")

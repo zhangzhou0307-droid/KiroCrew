@@ -1621,7 +1621,7 @@ def _judge_with_twins(
         # ``eval`` chain cannot stall the gate before the length cap decides it.
         if glue._quote_walk_closes(tool_name) and not glue._payload_is_glued(tool_name):
             return None
-    if len(tool_name) > glue._NAIVE_TWIN_MAX_CHARS:
+    if glue._cap_length(tool_name) > glue._NAIVE_TWIN_MAX_CHARS:
         # A twin is read by the whole gate again; past this length that read costs
         # seconds (it outran the 25 s loop-stall watchdog at 19 KB), so no twin is read:
         # a command whose spacing could change its answer is refused (fails closed) and
