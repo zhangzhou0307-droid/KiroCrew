@@ -200,6 +200,14 @@ function describeDuration(secs: number): string {
   return fmtUnit(secs, 'second', { unitDisplay: 'long' })
 }
 
+/* The command-line tool each of these kinds reads its provider through, and the
+   command that signs it in, for a `provider_setup` stop. Same words as the stop
+   notification (`_notify_nudge_expired`). Tool and command names, not copy. */
+const PROVIDER_SETUP_TOOLS: Readonly<Record<string, { tool: string; command: string }>> = {
+  github_pull_request: { tool: 'gh', command: 'gh auth login' },
+  gitlab_merge_request: { tool: 'glab', command: 'glab auth login' },
+}
+
 function FieldError({ id, message }: { id: string; message?: string }) {
   return message ? <p id={id} role="status" aria-live="polite" className={errorClass}>{message}</p> : null
 }
@@ -683,6 +691,15 @@ export default function SessionAutomationPopover({
                   <div className="mt-0.5 font-mono break-words text-muted" translate="no">
                     {terminal.reason || terminal.outcome}
                   </div>
+                  {terminal.reason === 'provider_setup' && Object.hasOwn(PROVIDER_SETUP_TOOLS, monitor.monitorKind) ? (
+                    // A stopped monitor shows no edit form, so the hand-off loses no draft.
+                    <ErrorNotice
+                      message={i18nT('components.sessionAutomationPopover.provider_setup_hint', PROVIDER_SETUP_TOOLS[monitor.monitorKind])}
+                      askAgent
+                      className="mt-1"
+                      testId="monitor-provider-setup-hint"
+                    />
+                  ) : null}
                   {terminal.stoppedAt > 0 ? (
                     <div className="mt-0.5 text-muted">{fmtDateTimeNumeric(terminal.stoppedAt)}</div>
                   ) : null}

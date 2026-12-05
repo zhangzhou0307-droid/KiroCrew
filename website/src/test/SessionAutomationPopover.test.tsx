@@ -1560,6 +1560,37 @@ describe('SessionAutomationPopover', () => {
     await waitFor(() => expect(api.monitorClear).toHaveBeenCalledWith('monitor-1'))
   })
 
+  it('names the missing provider tool and its fix on a setup stop', () => {
+    renderPopover({
+      ...activeMonitor,
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_setup', stoppedAt: 1_800_000_100 },
+    })
+
+    expect(screen.getByTestId('monitor-provider-setup-hint').textContent).toContain(
+      'Kiro Crew could not find or run the gh command-line tool on this computer, '
+      + 'or does not trust the copy it found. Install it or check where it is installed, '
+      + 'sign in with gh auth login, then restart the monitor.',
+    )
+  })
+
+  it('shows no setup hint for a kind with no known tool or another stop', () => {
+    const { rerenderAutomation } = renderPopover({
+      ...activeMonitor,
+      monitorKind: 'bitbucket_pull_request',
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_setup', stoppedAt: 1_800_000_100 },
+    } as StructuredMonitor)
+    expect(screen.queryByTestId('monitor-provider-setup-hint')).toBeNull()
+
+    rerenderAutomation({
+      ...activeMonitor,
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_authentication', stoppedAt: 1_800_000_100 },
+    } as StructuredMonitor)
+    expect(screen.queryByTestId('monitor-provider-setup-hint')).toBeNull()
+  })
+
   it('lets a confirm on the clear be cancelled without erasing anything', () => {
     renderPopover({
       ...activeMonitor,
