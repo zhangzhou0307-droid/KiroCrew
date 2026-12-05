@@ -110,6 +110,7 @@ from kiro_crew.task_unattended import (
     fail_on_unattended_refusals,
 )
 from kiro_crew.tracing import surfaces as trace_surfaces
+from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
     from kiro_crew.name_grant import Refusal as NameRefusal
@@ -709,6 +710,8 @@ def _step_permission_policy(
             event.title,
             session_key=session_key,
             agent=agent,
+            # The agent that serves the step, so a bound grant's launch is checked.
+            served_agent=effective_agent(client),
             # The ladder's SpecHooks floor fired the PreToolUse hooks first.
             pre_tool_hooks_fire=True,
             **hook_gate_kwargs(event),
